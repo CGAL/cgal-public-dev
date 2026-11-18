@@ -7,12 +7,14 @@
 #include <CGAL/Delaunay_triangulation_2.h>
 #include <CGAL/Kernel/global_functions_3.h>
 #include <CGAL/Polygon_mesh_processing/compute_normal.h>
+#include <CGAL/Polygon_mesh_processing/triangulate_faces.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <stdexcept>
 #include <vector>
 
 #include "box_grid.h"
@@ -24,7 +26,12 @@ namespace internal {
 namespace Splat_surface_reconstruction_3 {
 
 template <typename Kernel_, typename Mesh_>
+struct Mesh_surface_approximation_test_access;
+
+template <typename Kernel_, typename Mesh_>
 class Mesh_surface_approximation : public Surface_approximation<Kernel_> {
+    friend struct Mesh_surface_approximation_test_access<Kernel_, Mesh_>;
+
   public:
     using Kernel   = Kernel_;
     using FT       = typename Kernel::FT;
@@ -49,8 +56,11 @@ class Mesh_surface_approximation : public Surface_approximation<Kernel_> {
         : a(a_), b(b_), c(c_), normal(normal_) {}
     };
 
+    /**
+     * @throws std::out_of_range if a triangle lies outside the grid.
+     */
     Mesh_surface_approximation(
-      const Mesh& mesh,
+      Mesh& mesh,
       const Box_grid<Kernel>& grid
     ) :
       mesh_(mesh),
@@ -474,10 +484,11 @@ class Mesh_surface_approximation : public Surface_approximation<Kernel_> {
       );
 
       int min_ix, min_iy, min_iz;
-      CGAL_assertion(grid_.to_grid_coordinates(triangle_min, min_ix, min_iy, min_iz));
-
       int max_ix, max_iy, max_iz;
-      CGAL_assertion(grid_.to_grid_coordinates(triangle_max, max_ix, max_iy, max_iz));
+      if (!grid_.to_grid_coordinates(triangle_min, min_ix, min_iy, min_iz) ||
+          !grid_.to_grid_coordinates(triangle_max, max_ix, max_iy, max_iz)) {
+        throw std::out_of_range("Triangle bounding box is outside the grid");
+      }
 
       // And add it to all neighboring cells within distance d.
       for (int nx = min_ix; nx <= max_ix; ++nx) {

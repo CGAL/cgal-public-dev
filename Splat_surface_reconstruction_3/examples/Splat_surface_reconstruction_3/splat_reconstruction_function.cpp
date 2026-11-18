@@ -31,8 +31,8 @@ typedef CGAL::Splat_surface_reconstruction_3<std::vector<Point>, std::vector<Vec
 // ------------------------------------------------------------
 
 bool read_xyz_file(const std::string& filename,
-                   std::vector<Point>& points,
-                   std::vector<Vector_3>& normals) {
+                    std::vector<Point>& points,
+                    std::vector<Vector_3>& normals) {
 
   points.clear();
   normals.clear();
@@ -173,6 +173,7 @@ int main(int argc, char* argv[])
   std::string output_filename = "mesh.obj";
   double d = 0.05;
   double feature_angle_minimum = 30.0;
+  bool compute_normals = false;
 
   using Reconstruction =
     CGAL::Splat_surface_reconstruction_3<
@@ -213,6 +214,9 @@ int main(int argc, char* argv[])
     else if (arg == "--feature-angle")
       feature_angle_minimum = std::stod(next_value());
 
+    else if (arg == "--compute-normals")
+      compute_normals = (next_value() == "true");
+
     else if (arg == "--init")
     {
       const std::string method = next_value();
@@ -246,6 +250,7 @@ int main(int argc, char* argv[])
       << " [--init <default|feature_aware>]"
       << " [--feature-angle <degrees>]"
       << " [--output <file>]"
+      << " [--compute-normals <true|false>]"
       << std::endl;
     return EXIT_FAILURE;
   }
@@ -299,6 +304,10 @@ int main(int argc, char* argv[])
     average_spacing =
       CGAL::compute_average_spacing<
         CGAL::Parallel_if_available_tag>(points, 2);
+
+    if (compute_normals) {
+      normals.clear();
+    }
 
     // Compute normals if missing.
     compute_normals_if_missing(points, normals, 6);

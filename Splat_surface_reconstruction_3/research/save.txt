@@ -1,0 +1,73 @@
+Week 4: 02/11 - 08/11
+What have I done:
+Investigated the case of the incorrect triangle formation (see updates of interest below) and solved it
+Started working on feature-awareness implementation
+Understanding the paper
+Writing the code
+Testing
+Result: Made the implementation but more testing is required
+Plan for next week:
+Continue work on feature awareness, specifically looking into cases where it fails and results in non-manifold meshes
+Investigate the incorrect triangulation of the 8 mesh
+Discussion
+
+The paper states that "we iterate through all feature lines that we have not yet placed a feature vertex on". However, we determined that this should actually iterate through all vertex segments instead.
+
+We discussed that the feature vertex creation process can leave loose vertices without connections, and that it is fine to keep these.
+
+There is a check in the part that fills the faces from the cycles, that says that a cycle cannot have duplicate vertices. However, a situation like this can occur now, especially since the starting seed includes many thin edges and possibly loose vertices. We discussed that it would be good to keep the check and investigate any cases where it fails.
+
+Updates of interest:
+Top of peak with incorrect triangle formation
+
+I also ran into the case above, where a triangle forms with two sides right against each other (i.e. there are two faces, each with the same set of vertices). Top of peak with incorrect triangle formation
+
+Top of peak with incorrect triangle formation edge view
+
+The problem ended up being the use of the box normal for the ear angle computation. Using this normal caused the projection check to incorrectly fail. We also found that this step should not be there at all so both issues are now fixed and the three peaks mesh output looks good!
+
+Week 5: 09/11 - 15/11
+What have I done:
+Investigated the case of the incorrect triangle formation (see updates of interest below) and solved it
+Continued working on feature-awareness implementation
+Writing the code
+Testing
+Result: finished the implementation, though tests are still missing
+Revisited the situation with the 8 mesh, but this did not seem to occur anymore, probably due to a bug fix that would have inadvertently also solved this issue.
+Refactored the code to allow for easy interchanging of underlying surface approximation representation (splats or mesh)
+Added the mesh surface approximation to allow for remeshing
+Implemented feature detection for the mesh surface approximation
+Started making a test suite for the new set of classes
+Plan for next week:
+Due to the big code update, many existing tests will need to be refactored and many new ones should be written. I will focus on that next week
+Discussion
+
+The paper states that "we iterate through all feature lines that we have not yet placed a feature vertex on". However, we determined that this should actually iterate through all vertex segments instead.
+
+We discussed that the feature vertex creation process can leave loose vertices without connections, and that it is fine to keep these.
+
+There is a check in the part that fills the faces from the cycles, that says that a cycle cannot have duplicate vertices. However, a situation like this can occur now, especially since the starting seed includes many thin edges and possibly loose vertices. We discussed that it would be good to keep the check and investigate any cases where it fails. Further discussion has resulted in the idea to not retain the full check, but allow certain situations where the face insertion can still perfectly do its work. For instance, the drawing below highlights two cases: one that should be allowed and one that should not.
+
+Drawing showing two duplicate loop vertex cases
+
+Updates of interest:
+
+I ran the algorithm with feature awareness on the cube with hole, and kept running into non-manifold connections and faces in the output mesh, specifically on the edges of the mesh. I identified these to be resulting from the fact that there was no check for overlapping edges in the feature detection code, and adding these checks for the part that inserts vertices and the part that connects vertices to close the gaps resulted in a perfect mesh.
+
+Comparison with and without current feature awareness implementation (11/11/26):
+
+Cube with feature awareness, normals approximated from points
+Cube without feature awareness
+
+Here are some results from the new remeshing implementation (12/11), without and with feature detection respectively, compared to the meshing results.
+
+Fandisk meshed without feature awareness
+Fandisk meshed with feature awareness
+Fandisk remeshed without feature awareness
+
+Fandisk remeshed with feature awareness
+
+Here are the feature segments from the splat meshing:
+
+Fandisk feature segments from meshing at d=0.04, mean neighbour distance = 0.29, with 25 degree feature angle
+Fandisk feature segments from remeshing at d=0.04, with 25 degree feature angle

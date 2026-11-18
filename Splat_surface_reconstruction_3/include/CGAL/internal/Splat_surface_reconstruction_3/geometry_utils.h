@@ -4,14 +4,31 @@
 
 #include <CGAL/number_utils.h>
 #include <CGAL/squared_distance_3.h>
+#include <CGAL/Kernel_traits.h>
+#include <CGAL/Kernel/global_functions_3.h>
+#include <CGAL/intersections.h>
 
+#include <algorithm>
 #include <cmath>
+#include <type_traits>
+#include <variant>
 #include <vector>
 
 namespace CGAL {
 namespace internal {
 namespace Splat_surface_reconstruction_3 {
 
+/**
+ * @brief Returns a unit vector in the direction of a vector.
+ *
+ * A zero-length input produces `CGAL::NULL_VECTOR`.
+ *
+ * @tparam Vector_3 A 3D vector type.
+ * @tparam FT The vector's scalar type.
+ * @param n The vector to normalize.
+ *
+ * @return The normalized vector, or `CGAL::NULL_VECTOR` if `n` is zero.
+ */
 template <typename Vector_3, typename FT>
 Vector_3 normalize_vec(const Vector_3& n) {
   const double len2 = CGAL::to_double(n.squared_length());
@@ -26,19 +43,26 @@ Vector_3 normalize_vec(const Vector_3& n) {
 
 
 /**
- * @brief Tests whether two 2D segments intersect in their interiors.
+ * @brief Tests whether two 2D segments have a disallowed intersection.
  *
- * Endpoint touching is not considered a strict intersection. When
- * `allow_overlap` is false, overlapping segments are considered intersecting.
+ * Intersections consisting only of a shared endpoint are ignored. If the
+ * segments overlap along a non-zero-length portion, the result is `true`
+ * unless `allow_overlap` is set.
+ *
+ * @tparam Point_2 A 2D point type.
+ * @tparam Kernel A CGAL kernel whose 2D segment type is compatible with
+ * `Point_2`.
  *
  * @param a First endpoint of the first segment.
  * @param b Second endpoint of the first segment.
  * @param c First endpoint of the second segment.
  * @param d Second endpoint of the second segment.
- * @param allow_overlap Whether overlapping segments should be ignored.
+ * @param allow_overlap If `true`, an overlapping-segment intersection is
+ * ignored.
  *
- * @return `true` if the segments violate the local intersection constraint.
-*/
+ * @return `true` if the segments intersect at a point other than their
+ * endpoints, or overlap while `allow_overlap` is `false`.
+ */
 template <typename Point_2, typename Kernel>
 bool intersect_2d(const Point_2& a,
                   const Point_2& b,
@@ -66,6 +90,27 @@ bool intersect_2d(const Point_2& a,
   return false;
 };
 
+/**
+ * @brief Tests whether a point lies inside a finite right circular cylinder.
+ *
+ * The cylinder is centered at `c`, extends by `height` in both directions
+ * along `n`, and has cross-sectional radius `radius`. `radius` and `height`
+ * are expected to be non-negative, and `n` must be unit length for `height`
+ * to represent the cylinder's half-length.
+ *
+ * @tparam Point_3 A 3D point type.
+ * @tparam Vector_3 A compatible 3D vector type.
+ * @tparam FT A scalar type compatible with the point and vector operations.
+ *
+ * @param p Point to test.
+ * @param c Center of the cylinder.
+ * @param n Unit vector along the cylinder axis.
+ * @param radius Cylinder radius.
+ * @param height Half the cylinder's length.
+ *
+ * @return `true` if `p` is within the cylinder's axial bounds and radius;
+ * otherwise `false`.
+ */
 template <typename Point_3, typename Vector_3, typename FT>
 bool point_in_cylinder(const Point_3& p, const Point_3& c, const Vector_3& n, FT radius, FT height) {
   Vector_3 pc = p - c;
@@ -78,16 +123,26 @@ bool point_in_cylinder(const Point_3& p, const Point_3& c, const Vector_3& n, FT
 }
 
 /**
- * @brief Finds the circle defined by the intersection of two spheres centered at the parent points with the given radius.
+ * @brief Computes the intersection circle of two equal-radius spheres.
  *
- * @param parent_a First point.
- * @param parent_b Second point.
+ * The spheres are centered at `parent_a` and `parent_b`, with both radii
+ * equal to `radius`. No circle is reported when the centers coincide or when
+ * the spheres do not intersect in a circle.
+ *
+ * @tparam Point_3 A 3D point type.
+ * @tparam Vector_3 A compatible 3D vector type.
+ * @tparam FT A scalar type compatible with the point and vector operations.
+ *
+ * @param parent_a Center of the first sphere.
+ * @param parent_b Center of the second sphere.
  * @param radius Sphere radius.
- * @param circle_center Output circle center.
- * @param circle_normal Output circle normal.
- * @param circle_radius Output circle radius.
+ * @param circle_center Output location of the circle center.
+ * @param circle_normal Output unit normal of the circle's plane, directed
+ * from `parent_a` to `parent_b`.
+ * @param circle_radius Output radius of the intersection circle.
  *
- * @return True if a valid circle is found, false otherwise.
+ * @return `true` if a valid intersection circle is found and the outputs are
+ * assigned; otherwise `false`.
  */
 template <typename Point_3, typename Vector_3, typename FT>
 bool find_circle_between_points(
@@ -132,12 +187,19 @@ bool find_circle_between_points(
 /**
  * @brief Computes an orthonormal tangent frame for a normal.
  *
- * The returned vectors span the plane orthogonal to the input normal.
+ * The returned vectors span the plane orthogonal to the input normal and are
+ * normalized. The input normal must be non-zero.
  *
- * @param n Surface normal.
+ * @tparam Point_3 Unused template parameter retained by this helper's
+ * interface.
+ * @tparam Vector_3 A 3D vector type.
+ * @tparam FT Unused template parameter retained by this helper's interface.
  *
- * @return Two approximately unit-length tangent vectors.
-*/
+ * @param n Non-zero vector normal to the plane.
+ *
+ * @return A two-element vector containing perpendicular unit tangent
+ * vectors.
+ */
 template <typename Point_3, typename Vector_3, typename FT>
 std::vector<Vector_3> compute_local_tangent_frame(const Vector_3& n) {
   // Find a vector that is not parallel to n to construct the tangent frame.
@@ -169,6 +231,88 @@ std::vector<Vector_3> compute_local_tangent_frame(const Vector_3& n) {
   return {u, v};
 }
 
+
+/**
+ * @brief Computes the interior angle at the middle point of a 2D triangle.
+ *
+ * The angle is measured in radians. A zero-length incident edge produces
+ * `0.0`.
+ *
+ * @tparam Point_2 A 2D point type with `x()` and `y()` coordinates.
+ * @param a First endpoint of the angle.
+ * @param b Vertex at which the angle is measured.
+ * @param c Second endpoint of the angle.
+ *
+ * @return The angle between vectors `a - b` and `c - b`, in radians.
+ */
+template <typename Point_2>
+double triangle_angle(const Point_2& a, const Point_2& b, const Point_2& c) {
+  const double ux = CGAL::to_double(a.x() - b.x());
+  const double uy = CGAL::to_double(a.y() - b.y());
+  const double vx = CGAL::to_double(c.x() - b.x());
+  const double vy = CGAL::to_double(c.y() - b.y());
+
+  const double dot = ux * vx + uy * vy;
+  const double nu = std::sqrt(ux * ux + uy * uy);
+  const double nv = std::sqrt(vx * vx + vy * vy);
+  if (nu <= 0.0 || nv <= 0.0)
+    return 0.0;
+
+  double cs = dot / (nu * nv);
+  // cs = (std::max)(-1.0, (std::min)(1.0, cs));
+  return std::acos(cs);
+}
+
+/**
+ * @brief Determines the orientation of a triangle relative to a reference
+ * normal.
+ *
+ * The sign of `cross(b - a, c - a) * n` determines the result. A positive
+ * value yields `CGAL::LEFT_TURN`; zero or a negative value yields
+ * `CGAL::RIGHT_TURN`.
+ *
+ * @tparam Point_3 A 3D point type.
+ * @tparam Vector_3 A compatible 3D vector type.
+ * @param a First triangle vertex.
+ * @param b Second triangle vertex.
+ * @param c Third triangle vertex.
+ * @param n Reference normal.
+ *
+ * @return `CGAL::LEFT_TURN` or `CGAL::RIGHT_TURN` according to the signed
+ * cross product.
+ */
+template <typename Point_3, typename Vector_3>
+CGAL::Orientation orient3(const Point_3& a, const Point_3& b, const Point_3& c, const Vector_3& n) {
+  const Vector_3 ab = b - a;
+  const Vector_3 ac = c - a;
+  const Vector_3 cross = CGAL::cross_product(ab, ac);
+  return (cross * n > 0) ? CGAL::LEFT_TURN : CGAL::RIGHT_TURN;
+}
+
+/**
+ * @brief Finds intersections of a circle with a splat disk.
+ *
+ * Intersects the circle in the plane defined by `circle_center` and
+ * `circle_normal` with the plane defined by `splat_center` and `splat_normal`,
+ * then retains intersection points whose distance from `splat_center` is at
+ * most `splat_radius`. The result contains at most two points. A zero-length
+ * splat normal, parallel circle and splat planes (including coincident
+ * planes), or no qualifying intersection produces an empty result.
+ *
+ * @tparam Point_3 A 3D point type.
+ * @tparam Vector_3 A compatible 3D vector type.
+ * @tparam FT A scalar type compatible with the point and vector operations.
+ *
+ * @param circle_center Center of the circle.
+ * @param circle_normal Normal of the circle's plane; it must be non-zero.
+ * @param circle_radius Radius of the circle.
+ * @param splat_center Center of the splat disk.
+ * @param splat_normal Normal of the splat disk's plane.
+ * @param splat_radius Radius of the splat disk.
+ *
+ * @return The distinct circle-plane intersection points lying within the
+ * splat disk, possibly empty.
+ */
 template <typename Point_3, typename Vector_3, typename FT>
 std::vector<Point_3> circle_intersects_splat(
   const Point_3& circle_center,
@@ -248,6 +392,23 @@ std::vector<Point_3> circle_intersects_splat(
   return result;
 }
 
+/**
+ * @brief Tests whether a triangle intersects an axis-aligned bounding box.
+ *
+ * @tparam Point_3 A 3D point type whose kernel provides triangle and
+ * iso-cuboid intersection predicates.
+ * @tparam Vector_3 Unused template parameter retained by this helper's
+ * interface.
+ * @tparam FT Unused template parameter retained by this helper's interface.
+ *
+ * @param t1 First triangle vertex.
+ * @param t2 Second triangle vertex.
+ * @param t3 Third triangle vertex.
+ * @param aabb_min Minimum-coordinate corner of the box.
+ * @param aabb_max Maximum-coordinate corner of the box.
+ *
+ * @return `true` if the triangle intersects the box; otherwise `false`.
+ */
 template <typename Point_3, typename Vector_3, typename FT>
 bool triangle_intersects_aabb(
   const Point_3& t1,
@@ -266,6 +427,25 @@ bool triangle_intersects_aabb(
   return CGAL::do_intersect(triangle, box);
 }
 
+/**
+ * @brief Tests whether the infinite line through two points intersects an
+ * axis-aligned bounding box.
+ *
+ * This tests the full line, not just the segment between `l1` and `l2`.
+ *
+ * @tparam Point_3 A 3D point type whose kernel provides line and iso-cuboid
+ * intersection predicates.
+ * @tparam Vector_3 Unused template parameter retained by this helper's
+ * interface.
+ * @tparam FT Unused template parameter retained by this helper's interface.
+ *
+ * @param l1 First point defining the line.
+ * @param l2 Second point defining the line; it must differ from `l1`.
+ * @param aabb_min Minimum-coordinate corner of the box.
+ * @param aabb_max Maximum-coordinate corner of the box.
+ *
+ * @return `true` if the infinite line intersects the box; otherwise `false`.
+ */
 template <typename Point_3, typename Vector_3, typename FT>
 bool line_intersects_aabb(
   const Point_3& l1,
@@ -282,6 +462,30 @@ bool line_intersects_aabb(
     Iso_cuboid_3(aabb_min, aabb_max));
 }
 
+/**
+ * @brief Finds points where a triangle boundary intersects a circle
+ * circumference.
+ *
+ * The circle is represented by its center, plane normal, and radius. The
+ * result contains distinct points where the triangle boundary meets the
+ * circle circumference. If the triangle is coplanar with the circle, only
+ * intersections with its edges are considered; a circle contained entirely
+ * inside the triangle therefore produces no points.
+ *
+ * @tparam Point_3 A 3D point type whose kernel provides plane, triangle, and
+ * segment intersection operations.
+ * @tparam Vector_3 A compatible 3D vector type.
+ * @tparam FT A scalar type compatible with the point and vector operations.
+ *
+ * @param circle_center Center of the circle.
+ * @param circle_normal Non-zero normal of the circle's plane.
+ * @param circle_radius Circle radius.
+ * @param t1 First triangle vertex.
+ * @param t2 Second triangle vertex.
+ * @param t3 Third triangle vertex.
+ *
+ * @return Distinct intersection points, possibly empty.
+ */
 template <typename Point_3, typename Vector_3, typename FT>
 std::vector<Point_3> circle_intersects_triangle(
   const Point_3& circle_center,
@@ -375,6 +579,25 @@ std::vector<Point_3> circle_intersects_triangle(
 }
 
 
+/**
+ * @brief Finds where a segment intersects a sphere.
+ *
+ * Despite the parameter names, the two line points define a finite segment:
+ * only intersections with segment parameter in the closed interval `[0, 1]`
+ * are returned. A degenerate segment produces an empty result. The sphere
+ * radius is expected to be non-negative.
+ *
+ * @tparam Point_3 A 3D point type.
+ * @tparam Vector_3 A compatible 3D vector type.
+ * @tparam FT A scalar type compatible with the point and vector operations.
+ *
+ * @param line_point_1 First endpoint of the segment.
+ * @param line_point_2 Second endpoint of the segment.
+ * @param sphere_center Center of the sphere.
+ * @param sphere_radius Sphere radius.
+ *
+ * @return Zero, one, or two segment-sphere intersection points.
+ */
 template <typename Point_3, typename Vector_3, typename FT>
 std::vector<Point_3> line_intersects_sphere(
   const Point_3& line_point_1,
@@ -419,6 +642,37 @@ std::vector<Point_3> line_intersects_sphere(
 }
 
 
+/**
+ * @brief Finds the common intersection point of three splat-supporting planes.
+ *
+ * The planes are defined by each point and its corresponding normal. The
+ * function rejects zero normals, pairs of normals whose approximate angle is
+ * below `minimum_angle`, non-unique or absent plane intersections, and points
+ * outside any of the three disks centered at `p1`, `p2`, and `p3` with radii
+ * `r1`, `r2`, and `r3`. `intersection_point` is assigned only on success.
+ *
+ * @tparam Point_3 A 3D point type.
+ * @tparam Vector_3 A compatible 3D vector type.
+ * @tparam FT A scalar type compatible with the point and vector operations.
+ * @tparam Kernel A CGAL kernel providing 3D planes and their intersection.
+ *
+ * @param p1 Point on the first plane and center of its disk.
+ * @param n1 Normal of the first plane.
+ * @param r1 Radius of the first disk.
+ * @param p2 Point on the second plane and center of its disk.
+ * @param n2 Normal of the second plane.
+ * @param r2 Radius of the second disk.
+ * @param p3 Point on the third plane and center of its disk.
+ * @param n3 Normal of the third plane.
+ * @param r3 Radius of the third disk.
+ * @param minimum_angle Minimum accepted approximate angle between each pair
+ * of normals.
+ * @param intersection_point Output location for the common point, assigned
+ * only if the function returns `true`.
+ *
+ * @return `true` if the three planes have a unique common point inside all
+ * three disks; otherwise `false`.
+ */
 template <typename Point_3, typename Vector_3, typename FT, typename Kernel>
 bool triple_plane_intersection(
   const Point_3& p1, const Vector_3& n1, const FT& r1,
@@ -472,6 +726,16 @@ bool triple_plane_intersection(
 
   intersection_point = *point;
   return true;
+}
+
+template <typename Point>
+bool approximately_equal(const Point& p1, const Point& p2, const double epsilon = 1e-6) {
+  return CGAL::squared_distance(p1, p2) < epsilon * epsilon;
+}
+
+template <typename Vector>
+bool approximately_equal_vector(const Vector& v1, const Vector& v2, const double epsilon = 1e-6) {
+  return (v1 - v2).squared_length() <= epsilon * epsilon;
 }
 
 } // namespace Splat_surface_reconstruction_3

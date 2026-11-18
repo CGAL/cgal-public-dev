@@ -17,6 +17,8 @@
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
+#include <type_traits>
+#include <utility>
 
 #define TEST_ASSERT(expr, message) \
   do { \
@@ -108,7 +110,12 @@ template <typename Function>
 inline void test(Function&& function, const char* test_name, TestData& test_data) {
   test_data.total_tests++;
   try {
-    std::forward<Function>(function)();
+    if constexpr (std::is_void_v<std::invoke_result_t<Function>>) {
+      std::forward<Function>(function)();
+    }
+    else {
+      TEST_ASSERT(std::forward<Function>(function)(), "Test returned false");
+    }
     test_data.passed_tests++;
   }
   catch (const std::exception& e) {
@@ -136,15 +143,12 @@ namespace CGAL {
 
 template <typename Kernel_>
 struct Grid_test_access {
-  using TestGrid = CGAL::Box_grid<Kernel_>;
-
   using Kernel   = Kernel_;
   using FT       = typename Kernel::FT;
   using Point_3  = typename Kernel::Point_3;
   using Point_2  = typename Kernel::Point_2;
   using Vector_3 = typename Kernel::Vector_3;
-  using Index    = std::size_t;
-  using Cell = typename Box_grid<Kernel>::Cell;
+  using TestGrid = CGAL::Box_grid<Kernel>;
 
   static TestGrid make_grid(FT box_size, FT min_x, FT min_y, FT min_z, FT max_x, FT max_y, FT max_z) {
     return TestGrid(box_size, min_x, min_y, min_z, max_x, max_y, max_z);
@@ -161,77 +165,214 @@ struct Grid_test_access {
     return make_grid(box_size, min_x, min_y, min_z, max_x, max_y, max_z);
   }
 
-  static std::vector<Vector_3> compute_block_normals(TestGrid& grid) {
-    return grid.compute_block_normals();
-  }
-
-  static bool to_grid_coordinates(TestGrid& grid, const Point_3& p, int& ix, int& iy, int& iz) {
+  static bool to_grid_coordinates(const TestGrid& grid, const Point_3& p, int& ix, int& iy, int& iz) {
     return grid.to_grid_coordinates(p, ix, iy, iz);
   }
-  
-  static std::size_t flat_index(TestGrid& grid, int ix, int iy, int iz) {
+
+  static std::size_t flat_index(const TestGrid& grid, int ix, int iy, int iz) {
     return grid.flat_index(ix, iy, iz);
   }
 
-  static Point_3 cell_center(TestGrid& grid, int ix, int iy, int iz) {
+  static bool valid_coordinates(const TestGrid& grid, int ix, int iy, int iz) {
+    return grid.valid_coordinates(ix, iy, iz);
+  }
+
+  static bool is_point_inside_grid(const TestGrid& grid, const Point_3& p) {
+    return grid.is_point_inside_grid(p);
+  }
+
+  static std::size_t number_of_cells(const TestGrid& grid) {
+    return grid.number_of_cells();
+  }
+
+  static FT distance_to_box(const TestGrid& grid, const Point_3& p, int ix, int iy, int iz) {
+    return grid.distance_to_box(p, ix, iy, iz);
+  }
+
+  static Point_3 cell_center(const TestGrid& grid, int ix, int iy, int iz) {
     return grid.cell_center(ix, iy, iz);
   }
-  
-  static const Cell* cell(TestGrid& grid, int ix, int iy, int iz) {
-    return grid.cell(ix, iy, iz);
-  }
 
-  static void insert(TestGrid& grid, Index point_id, const Point_3& p, const Vector_3& n) {
-    grid.insert(point_id, p, n);
-  }
-
-  static const std::vector<Index>& point_ids_within_distance_d_of_box(TestGrid& grid, 
-    std::size_t ix, std::size_t iy, std::size_t iz) {
-
-    return grid.point_ids_within_distance_d_of_box(ix, iy, iz);
-  }
-
-  static const std::vector<Index>& point_ids_in_box(TestGrid& grid, 
-    std::size_t ix, std::size_t iy, std::size_t iz) {
-
-    return grid.point_ids_in_box(ix, iy, iz);
-  }
-
-  static const std::vector<Index> nearby_point_ids(TestGrid& grid, Point_3& query, FT radius) {
-    return grid.nearby_point_ids(query, radius);
-  }
-
-  static std::size_t nx(TestGrid& grid) {
+  static std::size_t nx(const TestGrid& grid) {
     return grid.nx_;
   }
-  static std::size_t ny(TestGrid& grid) {
+  static std::size_t ny(const TestGrid& grid) {
     return grid.ny_;
   }
-  static std::size_t nz(TestGrid& grid) {
+  static std::size_t nz(const TestGrid& grid) {
     return grid.nz_;
   }
+};
 
-  static const std::vector<Cell>& cells(TestGrid& grid) {
-    return grid.cells_;
+namespace internal {
+namespace Splat_surface_reconstruction_3 {
+
+template <typename Kernel_>
+struct Splat_surface_approximation_test_access {
+  using Kernel = Kernel_;
+  using FT = typename Kernel::FT;
+  using Point_3 = typename Kernel::Point_3;
+  using Vector_3 = typename Kernel::Vector_3;
+  using TestGrid = CGAL::Box_grid<Kernel>;
+  using TestApproximation = Splat_surface_approximation<Kernel>;
+  using Index = typename TestApproximation::Index;
+  using Cell = typename TestApproximation::Cell;
+
+  static TestApproximation make_approximation(
+    const std::vector<Point_3>& points,
+    const std::vector<Vector_3>& normals,
+    const TestGrid& grid)
+  {
+    return TestApproximation(points, normals, grid);
   }
 
-  static const std::vector<FT>& splat_sizes(TestGrid& grid) {
-    return grid.splat_sizes_;
+  static const Cell* cell(const TestApproximation& approximation, int ix, int iy, int iz) {
+    return approximation.cell(ix, iy, iz);
   }
 
-  static std::vector<Point_3> intersect_circle_with_splat(TestGrid& grid,
-      const Point_3& parent_a,
-      const Point_3& parent_b,
-      const Point_3& splat_center,
-      const Vector_3& splat_normal,
-      FT splat_radius) {
-    return grid.intersect_circle_with_splat(parent_a, parent_b, splat_center, splat_normal, splat_radius);
+  static void insert(TestApproximation& approximation, Index point_id, const Point_3& p) {
+    approximation.insert(point_id, p);
   }
 
-  static std::vector<FT> estimate_individual_splat_sizes(TestGrid& grid) {
-    return grid.estimate_individual_splat_sizes();
+  static void clear(TestApproximation& approximation) { approximation.clear(); }
+  static void filter_points_by_normals(TestApproximation& approximation) { approximation.filter_points_by_normals(); }
+  static void set_all_splat_sizes(TestApproximation& approximation, FT size) { approximation.set_all_splat_sizes(size); }
+  static void add_splat(const TestApproximation& approximation, CGAL::Surface_mesh<Point_3>& mesh,
+                        const Point_3& center, const Vector_3& normal, FT radius) {
+    approximation.add_splat(mesh, center, normal, radius);
+  }
+  static void add_triangle(const TestApproximation& approximation, CGAL::Surface_mesh<Point_3>& mesh,
+                           const Point_3& a, const Point_3& b, const Point_3& c) {
+    approximation.add_triangle(mesh, a, b, c);
+  }
+  static bool write_splat_sizes_to_file(const TestApproximation& approximation, const std::string& filename) {
+    return approximation.write_splat_sizes_to_file(filename);
+  }
+  static const Point_3& splat_position(const TestApproximation& approximation, Index index) {
+    return approximation.splat_position(index);
+  }
+  static const Vector_3& splat_normal(const TestApproximation& approximation, Index index) {
+    return approximation.splat_normal(index);
+  }
+  static const FT& splat_size(const TestApproximation& approximation, Index index) {
+    return approximation.splat_size(index);
+  }
+
+  static std::vector<Vector_3> compute_block_normals(TestApproximation& approximation) {
+    return approximation.compute_block_normals();
+  }
+
+  static const std::vector<Index>& point_ids_within_distance_d_of_box(
+    const TestApproximation& approximation, std::size_t ix, std::size_t iy, std::size_t iz) {
+    return approximation.point_ids_within_distance_d_of_box(ix, iy, iz);
+  }
+
+  static const std::vector<Index>& point_ids_in_box(
+    const TestApproximation& approximation, std::size_t ix, std::size_t iy, std::size_t iz) {
+    return approximation.point_ids_in_box(ix, iy, iz);
+  }
+
+  static std::vector<Index> nearby_point_ids(
+    const TestApproximation& approximation, const Point_3& query, FT radius) {
+    return approximation.nearby_point_ids(query, radius);
+  }
+
+  static const std::vector<Cell>& cells(const TestApproximation& approximation) {
+    return approximation.cells_;
+  }
+
+  static const std::vector<FT>& splat_sizes(const TestApproximation& approximation) {
+    return approximation.splat_sizes_;
+  }
+
+  static std::vector<std::pair<Point_3, Vector_3>> intersect_circle(
+    const TestApproximation& approximation,
+    const Point_3& circle_center,
+    const Vector_3& circle_normal,
+    FT circle_radius)
+  {
+    return approximation.intersect_circle(circle_center, circle_normal, circle_radius);
+  }
+
+  static std::vector<FT> estimate_individual_splat_sizes(TestApproximation& approximation) {
+    return approximation.estimate_individual_splat_sizes();
+  }
+
+  static bool splat_intersects_splat(
+    const TestApproximation& approximation,
+    Index splat_1,
+    Index splat_2,
+    Point_3& intersection_point_1,
+    Point_3& intersection_point_2,
+    FT minimum_angle)
+  {
+    return approximation.splat_intersects_splat(
+      splat_1, splat_2, intersection_point_1, intersection_point_2, minimum_angle);
   }
 };
+
+template <typename Kernel_, typename Mesh_>
+struct Mesh_surface_approximation_test_access {
+  using Kernel = Kernel_;
+  using Mesh = Mesh_;
+  using FT = typename Kernel::FT;
+  using Point_3 = typename Kernel::Point_3;
+  using Vector_3 = typename Kernel::Vector_3;
+  using TestGrid = CGAL::Box_grid<Kernel>;
+  using TestApproximation = Mesh_surface_approximation<Kernel, Mesh>;
+  using Index = typename TestApproximation::Index;
+  using Cell = typename TestApproximation::Cell;
+  using Triangle = typename TestApproximation::Triangle;
+
+  static TestApproximation make_approximation(const Mesh& mesh, const TestGrid& grid) {
+    return TestApproximation(mesh, grid);
+  }
+
+  static const Cell* cell(const TestApproximation& approximation, int ix, int iy, int iz) {
+    return approximation.cell(ix, iy, iz);
+  }
+
+  static void insert(TestApproximation& approximation, Index triangle_id) {
+    approximation.insert(triangle_id);
+  }
+
+  static void clear(TestApproximation& approximation) { approximation.clear(); }
+  static void filter_triangles_by_normals(TestApproximation& approximation) { approximation.filter_triangles_by_normals(); }
+  static const Triangle& triangle(const TestApproximation& approximation, Index index) { return approximation.triangle(index); }
+  static const Vector_3& triangle_normal(const TestApproximation& approximation, Index index) {
+    return approximation.triangle_normal(index);
+  }
+
+  static std::vector<Vector_3> compute_block_normals(TestApproximation& approximation) {
+    return approximation.compute_block_normals();
+  }
+
+  static const std::vector<Index>& triangle_ids_within_distance_d_of_box(
+    const TestApproximation& approximation, std::size_t ix, std::size_t iy, std::size_t iz) {
+    return approximation.triangle_ids_within_distance_d_of_box(ix, iy, iz);
+  }
+
+  static const std::vector<Index>& triangle_ids_in_box(
+    const TestApproximation& approximation, std::size_t ix, std::size_t iy, std::size_t iz) {
+    return approximation.triangle_ids_in_box(ix, iy, iz);
+  }
+
+  static std::vector<Index> nearby_triangle_ids(
+    const TestApproximation& approximation, const Point_3& query, FT radius) {
+    return approximation.nearby_triangle_ids(query, radius);
+  }
+
+  static const std::vector<Cell>& cells(const TestApproximation& approximation) {
+    return approximation.cells_;
+  }
+
+  static const std::vector<Triangle>& triangles(const TestApproximation& approximation) {
+    return approximation.triangles_;
+  }
+};
+
+} // namespace Splat_surface_reconstruction_3
+} // namespace internal
 
 
 template <typename PointRange, typename NormalRange, typename TriangleMesh>
@@ -295,7 +436,7 @@ struct Splat_surface_reconstruction_3_test_access {
     return reconstruction.project(p, origin, u, v);
   }
 
-  static Polyhedron& mesh(Reconstruction& reconstruction)
+  static TriangleMesh& mesh(Reconstruction& reconstruction)
   {
     return reconstruction.mesh_;
   }
@@ -368,7 +509,11 @@ using Candidate = Access::Candidate;
 
 using TestGrid = CGAL::Grid_test_access<Kernel>::TestGrid;
 using GridTestAccess = CGAL::Grid_test_access<Kernel>;
-using Cell = CGAL::Box_grid<Kernel>::Cell;
+using SplatTestAccess =
+  CGAL::internal::Splat_surface_reconstruction_3::Splat_surface_approximation_test_access<Kernel>;
+using MeshTestAccess =
+  CGAL::internal::Splat_surface_reconstruction_3::Mesh_surface_approximation_test_access<Kernel, Polyhedron>;
+using Cell = SplatTestAccess::Cell;
 using Index = CGAL::Box_grid<Kernel>::Index;
 
 inline Polyhedron ear_clip_and_add_faces_helper(std::vector<Point> points, std::vector<Vector_3> normals) {
@@ -390,9 +535,6 @@ inline Polyhedron ear_clip_and_add_faces_helper(std::vector<Point> points, std::
   CGAL::Box_grid<Kernel> grid{FT(edge_length),
                               FT(bbox.xmin()-padding), FT(bbox.ymin()-padding), FT(bbox.zmin()-padding),
                               FT(bbox.xmax()+padding), FT(bbox.ymax()+padding), FT(bbox.zmax()+padding)}; // initialize grid with cell size equal to average spacing and bounding box [-1,1]^3
-  
-  grid.build(points, normals);
-  grid.compute_block_normals();
   
   std::vector<vertex_descriptor> mesh_verts;
   for (const Point& p : points)
@@ -454,8 +596,3 @@ inline void add_edge_to_mesh(Polyhedron& mesh, vertex_descriptor v0, vertex_desc
   set_halfedge(v0, h_opposite, mesh);
   set_halfedge(v1, h, mesh);
 }
-
-
-
-
-

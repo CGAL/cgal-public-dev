@@ -7,4 +7,3 @@ project( Splat_surface_reconstruction_3_Tests )
 find_package(CGAL REQUIRED)
 
 create_single_source_cgal_program( "test.cpp" )
-

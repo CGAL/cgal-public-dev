@@ -23,7 +23,12 @@ namespace internal {
 namespace Splat_surface_reconstruction_3 {
 
 template <typename Kernel_>
+struct Splat_surface_approximation_test_access;
+
+template <typename Kernel_>
 class Splat_surface_approximation : public Surface_approximation<Kernel_> {
+    friend struct Splat_surface_approximation_test_access<Kernel_>;
+
   public:
     using Kernel   = Kernel_;
     using FT       = typename Kernel::FT;
@@ -54,11 +59,15 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
         insert(i, points_[i]);
       }
 
+      write_to_obj("splats_before.obj");
+
       filter_points_by_normals();
 
       compute_block_normals();
 
       estimate_individual_splat_sizes();
+
+      write_to_obj("splats_individual.obj");
     }
 
 
@@ -381,6 +390,17 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
           continue;
         }
 
+        // Add the mean normal vector as a candidate direction.
+        Vector_3 candidate = CGAL::NULL_VECTOR;
+        for (Index pid : point_ids) {
+          candidate = candidate + splat_normal(pid);
+        }
+        if (candidate != CGAL::NULL_VECTOR) {
+          candidate = candidate / static_cast<double>(point_ids.size());
+          candidate = normalize_vec<Vector_3, FT>(candidate);
+          sphere_samples.push_back(candidate);
+        }
+
         // Find the sampled direction with the largest minimum dot product.
         double best_score = -std::numeric_limits<double>::infinity();
         Vector_3 best_normal = CGAL::NULL_VECTOR;
@@ -419,8 +439,6 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
     std::vector<FT> estimate_individual_splat_sizes() {
       FT global_spacing = grid_.get_box_size();
       splat_sizes_.resize(points_.size(), global_spacing);
-
-      std::cout << "Estimating individual splat sizes with global spacing: " << global_spacing << std::endl;
 
       std::size_t computation_count = 0;
 
@@ -508,10 +526,7 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
         }
       }
 
-      std::cout << "Total local splat size computations: " << computation_count << " / " << splat_sizes_.size() << std::endl;
-
       max_splat_radius_ = *std::max_element(splat_sizes_.begin(), splat_sizes_.end());
-      std::cout<<"Box size: " << grid_.get_box_size() << " Max splat radius: " << max_splat_radius_ << std::endl;
       return splat_sizes_;
     }
 
