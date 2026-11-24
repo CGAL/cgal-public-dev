@@ -8,6 +8,7 @@
 #include "test_orient3.h"
 #include "test_circle_intersects_splat.h"
 #include "test_triangle_intersects_aabb.h"
+#include "test_do_triangles_intersect.h"
 #include "test_line_intersects_aabb.h"
 #include "test_circle_intersects_triangle.h"
 #include "test_line_intersects_sphere.h"
@@ -23,6 +24,7 @@ inline void run_geometry_utils_tests(TestData& test_data) {
   run_orient3_tests(test_data);
   run_circle_intersects_splat_tests(test_data);
   run_triangle_intersects_aabb_tests(test_data);
+  run_do_triangles_intersect_tests(test_data);
   run_line_intersects_aabb_tests(test_data);
   run_circle_intersects_triangle_tests(test_data);
   run_line_intersects_sphere_tests(test_data);

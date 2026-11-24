@@ -728,6 +728,96 @@ bool triple_plane_intersection(
   return true;
 }
 
+
+
+template <typename Point_3, typename Triangle_3, typename Segment_3>
+bool do_triangles_intersect(
+  const Point_3& a, const Point_3& b, const Point_3& c,
+  const Point_3& d, const Point_3& e, const Point_3& f)
+{
+  const Triangle_3 t1(a, b, c);
+  const Triangle_3 t2(d, e, f);
+
+  auto intersection = CGAL::intersection(t1, t2);
+
+  if (!intersection)
+    return false;
+
+  // Determine the shared vertices.
+  std::vector<Point_3> shared_vertices;
+
+  const std::array<Point_3, 3> t1_points = { a, b, c };
+  const std::array<Point_3, 3> t2_points = { d, e, f };
+
+  for (const Point_3& p : t1_points)
+    for (const Point_3& q : t2_points)
+      if (p == q)
+        shared_vertices.push_back(p);
+
+  // No shared vertices: any intersection is invalid.
+  if (shared_vertices.empty())
+    return true;
+
+  // A single shared vertex is allowed, but only if
+  // the intersection is exactly that point.
+  if (shared_vertices.size() == 1)
+  {
+    const Point_3* intersection_point = std::get_if<Point_3>(&*intersection);
+    return !(intersection_point != nullptr && *intersection_point == shared_vertices[0]);
+  }
+
+  // Two shared vertices: the intersection must be exactly
+  // the edge connecting those vertices.
+  if (shared_vertices.size() == 2)
+  {
+    const Segment_3 shared_edge(shared_vertices[0], shared_vertices[1]);
+
+    const Segment_3* intersection_segment =
+      std::get_if<Segment_3>(&*intersection);
+
+    return !(intersection_segment &&
+          (*intersection_segment == shared_edge ||
+            *intersection_segment == shared_edge.opposite()));
+  }
+
+  // Three shared vertices means the triangles are identical.
+  return true;
+}
+
+template <class K>
+bool triangles_conflict(const typename K::Point_3& a, const typename K::Point_3& b, const typename K::Point_3& c,
+                        const typename K::Point_3& d, const typename K::Point_3& e, const typename K::Point_3& f)
+{
+  using P = typename K::Point_3;
+  using T = typename K::Triangle_3;
+  using S = typename K::Segment_3;
+
+  const std::array<P,3> A{a,b,c}, B{d,e,f};
+  const T t1(a,b,c), t2(d,e,f);
+
+  // shared vertex indices
+  std::vector<std::pair<int,int>> sh;
+  for (int i=0;i<3;++i) for (int j=0;j<3;++j) if (A[i]==B[j]) sh.push_back({i,j});
+
+  if (sh.empty()) return CGAL::do_intersect(t1,t2);
+  if (sh.size()==3) return true;
+
+  if (sh.size()==1) {
+    // Triangles touch only at the shared vertex iff neither opposite edge hits the other triangle.
+    auto [i,j] = sh[0];
+    const S opp1(A[(i+1)%3], A[(i+2)%3]);
+    const S opp2(B[(j+1)%3], B[(j+2)%3]);
+    return CGAL::do_intersect(opp1, t2) || CGAL::do_intersect(opp2, t1);
+  }
+
+  // two shared vertices: shared edge (v,w), opposite vertices x (in t1) and y (in t2)
+  int i0=sh[0].first, i1=sh[1].first, j0=sh[0].second, j1=sh[1].second;
+  const P& v=A[i0]; const P& w=A[i1];
+  const P& x=A[3-i0-i1]; const P& y=B[3-j0-j1];
+  if (!CGAL::coplanar(v,w,x,y)) return false;               // non-coplanar: they meet only along the edge
+  return CGAL::coplanar_orientation(v,w,x,y) == CGAL::POSITIVE; // same side => overlapping fold-over
+}
+
 template <typename Point>
 bool approximately_equal(const Point& p1, const Point& p2, const double epsilon = 1e-6) {
   return CGAL::squared_distance(p1, p2) < epsilon * epsilon;
@@ -737,6 +827,8 @@ template <typename Vector>
 bool approximately_equal_vector(const Vector& v1, const Vector& v2, const double epsilon = 1e-6) {
   return (v1 - v2).squared_length() <= epsilon * epsilon;
 }
+
+
 
 } // namespace Splat_surface_reconstruction_3
 } // namespace internal

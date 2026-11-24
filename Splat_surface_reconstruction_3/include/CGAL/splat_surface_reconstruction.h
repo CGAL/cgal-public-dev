@@ -299,15 +299,25 @@ namespace CGAL {
           const Point_3 parent_1 = get(points_pm_, cand.first);
           const Point_3 parent_2 = get(points_pm_, cand.second);
 
-          bool is_target = (cand.first.idx() == 0 || cand.second.idx() == 0)
-            && (cand.first.idx() == 2 || cand.second.idx() == 2);
+          // target at 1330 vertices
+          bool is_target = mesh_.number_of_vertices() == 1331;
 
           if (is_target) {
             std::cout << "Target candidate: " << cand.first << " " << cand.second << std::endl;
             std::cout << "Running projection check with parent 1: " << cand.first << std::endl;
-            projection_check(cand.position, parent_1, surface_approximation_->box_normal(cand.position));
+            std::cout << "Parent 1 normal: " << std::endl; 
+            projection_check(cand.position, parent_1, surface_approximation_->box_normal(parent_1), true);
+            std::cout << "Parent 2 normal: " << std::endl; 
+            projection_check(cand.position, parent_1, surface_approximation_->box_normal(parent_2), true);
+            std::cout << "Self normal: " << std::endl; 
+            projection_check(cand.position, parent_1, surface_approximation_->box_normal(cand.position), true);
             std::cout << "Running projection check with parent 2: " << cand.second << std::endl;
-            projection_check(cand.position, parent_2, surface_approximation_->box_normal(cand.position));
+            std::cout << "Parent 1 normal: " << std::endl; 
+            projection_check(cand.position, parent_2, surface_approximation_->box_normal(parent_1), true);
+            std::cout << "Parent 2 normal: " << std::endl; 
+            projection_check(cand.position, parent_2, surface_approximation_->box_normal(parent_2), true);
+            std::cout << "Self normal: " << std::endl; 
+            projection_check(cand.position, parent_2, surface_approximation_->box_normal(cand.position), true);
           }
 
           if (!projection_check(cand.position, parent_1, surface_approximation_->box_normal(cand.position))
@@ -964,6 +974,16 @@ namespace CGAL {
           // Changed: add this check
           // Don't add vertices that cannot find a proper box normal
           if (surface_approximation_->box_normal(p) == CGAL::NULL_VECTOR)
+            continue;
+
+          Vector_3 parent_1_to_p = p - get(points_pm_, parent_a);
+          parent_1_to_p = CGAL::internal::Splat_surface_reconstruction_3::normalize_vec<Vector_3, FT>(parent_1_to_p);
+
+          Vector_3 parent_2_to_p = p - get(points_pm_, parent_b);
+          parent_2_to_p = CGAL::internal::Splat_surface_reconstruction_3::normalize_vec<Vector_3, FT>(parent_2_to_p);
+
+          Vector_3 box_normal = surface_approximation_->box_normal(p);
+          if (box_normal * parent_1_to_p > 0.9 || box_normal * parent_2_to_p > 0.9)
             continue;
 
           Candidate c(p, normal, parent_a, parent_b);
@@ -1777,8 +1797,6 @@ namespace CGAL {
         CGAL_assertion(verts.size() == cycle.size());
         CGAL_assertion(idx.size() == cycle.size());
 
-        bool is_target = false;
-
         // The cycle must be well-formed (properly connected).
         for (std::size_t i = 0; i < cycle.size(); ++i) {
           const halfedge_descriptor h = cycle[i];
@@ -1788,16 +1806,6 @@ namespace CGAL {
           CGAL_assertion(target(h, mesh_) == source(h_next, mesh_));
           CGAL_assertion(source(h, mesh_) == verts[i]);
           CGAL_assertion(target(h, mesh_) == verts[(i+1) % cycle.size()]);
-
-          if (verts[i].idx() == 173)
-            is_target = true;
-        }
-
-        if (is_target) {
-          std::cout << "Cycle:" << std::endl;
-          for (std::size_t i = 0; i < cycle.size(); ++i) {
-            std::cout << verts[i] << " at " << get(points_pm_, verts[i]) << std::endl;
-          }
         }
         
 
@@ -1844,8 +1852,6 @@ namespace CGAL {
           if (wrong_orientation_3d_new)
           {
             // This is fine since it can happen to concave polygons
-            if (is_target)
-              std::cerr << "Wrong orientation detected for target vertex " << verts[i1] << std::endl;
             continue;
           }
 
@@ -1861,11 +1867,6 @@ namespace CGAL {
         }
 
         static int target_ear_count = 0;
-
-        if (is_target) {
-          target_ear_count += 1;
-          export_halfedge_mesh_json(mesh_, ("target_ear_" + std::to_string(target_ear_count) + ".json").c_str());
-        }
 
         return ear_candidates;
       }
@@ -1989,7 +1990,12 @@ namespace CGAL {
           bool found_ear = !ear_candidates.empty();
 
           if (!found_ear && cycle.size() > 3) {
-            return false;
+            // Attempt manual triangulation for the remaining vertices.
+            std::vector<std::size_t> ear_clip_stack = triangulate_cycle(verts);
+            for (std::size_t v_idx : ear_clip_stack) {
+              bool success = commit_ear_step(cycle, v_idx);
+            }
+            return true;
           }
 
           // There should always be at least one valid ear unless the polygon has 3 or fewer vertices.
@@ -2129,54 +2135,7 @@ namespace CGAL {
 
         if (source(h_bc, mesh_) != b) {
           return false;
-        }
-
-        // Vector_3 normal = normals_pm_[b];
-
-        // std::vector<Vector_3> frame = grid_.compute_local_tangent_frame(normal);
-        // const Vector_3& u = frame[0];
-        // const Vector_3& v = frame[1];
-
-        // auto project_to_2d = [&](const Point_3& p) -> Point_2 {
-        //   const Vector_3 d = p - points_pm_[b];
-        //   return Point_2(d * u, d * v);
-        // };
-
-        // const bool found = halfedge(a, c, mesh_).second;
-
-        // if (found) {
-
-        //   // Check if the midpoint of the diagonal (a, c) lies inside the projected polygon.
-        //   // If it does, this is a real issue because it indicates that the diagonal intersects the interior of the polygon.
-
-
-        //   // Project all vertices of the loop onto the plane defined by the normal at vertex b.
-        //   CGAL::Polygon_2<Kernel> projected_polygon;
-
-        //   for (halfedge_descriptor h : cycle) {
-        //     const Point_3 p = points_pm_[target(h, mesh_)];
-        //     projected_polygon.push_back(project_to_2d(p));
-        //   }
-
-        //   if (projected_polygon.is_simple()) {
-        //     Point_3 pa = points_pm_[a];
-        //     Point_3 pc = points_pm_[c];
-
-        //     Point_3 mid_ac = CGAL::midpoint(pa, pc);
-
-        //     Point_2 sample_point = project_to_2d(points_pm_[b]);
-        //     const auto side = projected_polygon.bounded_side(sample_point);
-
-        //     // If it is inside, that indicates a wrong connection
-        //     CGAL_assertion(side != CGAL::ON_BOUNDED_SIDE);
-
-        //     // Definitely no need to add another edge
-        //     return false;
-        //   }
-
-        //   // TODO: add non simple check?
-        // }
-        
+        }        
 
         // Create the diagonal a -> c. Its opposite halfedge c -> a is used to close
         // the new triangular face.
@@ -2255,6 +2214,196 @@ namespace CGAL {
         return true;
       }
 
+      std::vector<std::size_t> triangulate_cycle(const std::vector<vertex_descriptor>& cycle) {
+
+        std::cout << "Triangulating cycle of size " << cycle.size() << std::endl;
+        for (std::size_t i = 0; i < cycle.size(); ++i) {
+          std::cout << "  cycle[" << i << "] = " << cycle[i] << std::endl;
+        }
+
+        std::vector<std::size_t> clipped_vertices;
+        std::vector<bool> is_cycle_vertex_clipped(cycle.size(), false);
+        std::size_t num_ears_remaining = cycle.size();
+        bool ok = triangulate_cycle(cycle, is_cycle_vertex_clipped, num_ears_remaining, clipped_vertices);
+
+        std::cout << "Triangulation result: " << (ok ? "success" : "failure") << std::endl;
+        std::cout << "Clipped vertices stack: ";
+        for (std::size_t i = 0; i < clipped_vertices.size(); ++i) {
+          std::cout << clipped_vertices[i] << " ";
+        }
+        std::cout << std::endl;
+
+        return clipped_vertices;
+      }
+
+      bool triangulate_cycle(const std::vector<vertex_descriptor>& cycle,
+        std::vector<bool>& is_cycle_vertex_clipped,
+        std::size_t num_ears_remaining,
+        std::vector<std::size_t>& clipped_vertices_stack)
+      {
+        if (num_ears_remaining < 3)
+          return false;
+
+        // Exactly one triangle is left
+        if (num_ears_remaining == 3) {
+          // Find the three remaining vertices
+          std::vector<std::size_t> remaining_vertices;
+          for (std::size_t i = 0; i < cycle.size(); ++i) {
+            if (!is_cycle_vertex_clipped[i])
+              remaining_vertices.push_back(i);
+          }
+          CGAL_assertion(remaining_vertices.size() == 3);
+
+          // Clip one remaining triangle by adding one of its vertices to the clipped vertices stack.
+          clipped_vertices_stack.push_back(remaining_vertices[0]);
+
+          if (is_triangulation_geometrically_valid(cycle, clipped_vertices_stack))
+            return true;
+
+          clipped_vertices_stack.pop_back();
+          return false;
+        }
+
+        // Try clipping every remaining ear
+        for (std::size_t i = 0; i < cycle.size(); ++i) {
+          // Skip vertices that have already been clipped.
+          if (is_cycle_vertex_clipped[i])
+            continue;
+
+          // Clip the ear
+          clipped_vertices_stack.push_back(i);
+          is_cycle_vertex_clipped[i] = true;
+
+          if (triangulate_cycle(cycle, is_cycle_vertex_clipped, num_ears_remaining - 1, clipped_vertices_stack))
+            return true;
+
+          // Undo the clipping of the ear.
+          clipped_vertices_stack.pop_back();
+          is_cycle_vertex_clipped[i] = false;
+        }
+        return false;
+      }
+
+
+      bool is_triangulation_geometrically_valid(
+        const std::vector<vertex_descriptor>& cycle,
+        const std::vector<std::size_t>& clipped_vertices_stack)
+      {
+        // Check all triangles formed by the clipped vertices stack
+        std::vector<vertex_descriptor> remaining_cycle = cycle;
+
+        for (std::size_t i = 0; i < clipped_vertices_stack.size(); ++i) {
+          const vertex_descriptor v = cycle[clipped_vertices_stack[i]];
+
+          // This ear represents a triangle formed by the ear vertex and its two adjacent vertices in the remaining cycle.
+          // Find the two adjacent vertices of the ear in the remaining cycle.
+          std::size_t ear_index = std::distance(remaining_cycle.begin(), std::find(remaining_cycle.begin(), remaining_cycle.end(), v));
+          std::size_t prev_index = (ear_index + remaining_cycle.size() - 1) % remaining_cycle.size();
+          std::size_t next_index = (ear_index + 1) % remaining_cycle.size();
+          const vertex_descriptor v_prev = remaining_cycle[prev_index];
+          const vertex_descriptor v_next = remaining_cycle[next_index];
+
+          // Check if the triangle formed by the ear and its adjacent vertices is geometrically valid.
+          if (!is_triangle_geometrically_valid(v_prev, v, v_next)) {
+            return false;
+          }
+
+          auto it = std::find(remaining_cycle.begin(), remaining_cycle.end(), v);
+          if (it != remaining_cycle.end()) {
+            remaining_cycle.erase(it);
+          }
+        }
+
+        return true;
+      }
+
+      bool is_triangle_geometrically_valid(
+        const vertex_descriptor v1,
+        const vertex_descriptor v2,
+        const vertex_descriptor v3)
+      {
+        Point_3 p1 = get(points_pm_, v1);
+        Point_3 p2 = get(points_pm_, v2);
+        Point_3 p3 = get(points_pm_, v3);
+
+        Point_3 min_point(
+          std::min({p1.x(), p2.x(), p3.x()}),
+          std::min({p1.y(), p2.y(), p3.y()}),
+          std::min({p1.z(), p2.z(), p3.z()})
+        );
+
+        Point_3 max_point(
+          std::max({p1.x(), p2.x(), p3.x()}),
+          std::max({p1.y(), p2.y(), p3.y()}),
+          std::max({p1.z(), p2.z(), p3.z()})
+        );
+
+        int min_cell_x, min_cell_y, min_cell_z;
+        int max_cell_x, max_cell_y, max_cell_z;
+
+        if (!grid_.to_grid_coordinates(min_point, min_cell_x, min_cell_y, min_cell_z))
+          return false;
+
+        if (!grid_.to_grid_coordinates(max_point, max_cell_x, max_cell_y, max_cell_z))
+          return false;
+        
+        std::unordered_set<face_descriptor> visited_faces;
+
+        for (int x = min_cell_x; x <= max_cell_x; ++x) {
+          for (int y = min_cell_y; y <= max_cell_y; ++y) {
+            for (int z = min_cell_z; z <= max_cell_z; ++z) {
+              std::size_t flat_index = grid_.flat_index(x, y, z);
+              for (const vertex_descriptor vtx : mesh_vertices_per_cell_[flat_index]) {
+                // Iterate over all attached faces
+                for (halfedge_descriptor h : halfedges_around_target(vtx, mesh_)) {
+
+                  face_descriptor f = face(h, mesh_);
+
+                  if (f == boost::graph_traits<TriangleMesh>::null_face())
+                    continue; 
+
+                  if (next(next(next(h, mesh_), mesh_), mesh_) != h) {
+                    // no triangle
+                    continue;
+                  }
+
+                  if (!visited_faces.insert(f).second)
+                    continue;
+
+                  vertex_descriptor v1 = source(h, mesh_);
+                  vertex_descriptor v2 = target(h, mesh_);
+                  vertex_descriptor v3 = target(next(h, mesh_), mesh_);
+
+                  const Point_3& q1 = get(points_pm_, v1);
+                  const Point_3& q2 = get(points_pm_, v2);
+                  const Point_3& q3 = get(points_pm_, v3);
+
+                  if (!are_triangles_compatible(p1, p2, p3, q1, q2, q3)) {
+                    return false;
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        return true;
+      }
+      
+      bool are_triangles_compatible(
+        const Point_3& a,
+        const Point_3& b,
+        const Point_3& c,
+        const Point_3& d,
+        const Point_3& e,
+        const Point_3& f)
+      {
+        return !CGAL::internal::Splat_surface_reconstruction_3::triangles_conflict<Kernel>(
+          a, b, c, d, e, f
+        );
+      }
+
+
       /**
        * @brief Checks whether a candidate is geometrically compatible with the
        *        surrounding mesh under a local planar projection.
@@ -2271,7 +2420,8 @@ namespace CGAL {
       bool projection_check(
         const Point_3 point_1,
         const Point_3 point_2,
-        const Vector_3& n) const
+        const Vector_3& n,
+        bool verbose=false) const
       {
         CGAL_assertion(n != CGAL::NULL_VECTOR);
 
@@ -2295,6 +2445,12 @@ namespace CGAL {
         const FT radius = FT(2.0) * grid_.get_box_size();
         const FT height = FT(1.0) * grid_.get_box_size();
 
+        if (verbose) {
+          std::cout << "Starting projection check for point_1=" << point_1 << " and point_2=" << point_2 << std::endl;
+        }
+
+        std::vector<std::pair<Point_2, Point_2>> checked_edges;
+
         for (vertex_descriptor vtx : nearby) {
           const Point_3 v_point = get(points_pm_, vtx);
 
@@ -2302,9 +2458,18 @@ namespace CGAL {
             continue;
           }
 
+          if (verbose) {
+            //std::cout << "Checking nearby vertex: " << vtx << std::endl;
+          }
+
+
           for (halfedge_descriptor h : halfedges_around_target(vtx, mesh_)) {
             const vertex_descriptor s = source(h, mesh_);
             const vertex_descriptor t = target(h, mesh_);
+
+            if (verbose) {
+              //std::cout << "Checking halfedge " << h << " from source " << s << " to target " << t << std::endl;
+            }
 
             const Point_3 q0 = get(points_pm_, s);
             const Point_3 q1 = get(points_pm_, t);
@@ -2312,15 +2477,23 @@ namespace CGAL {
             const Point_2 E0 = project(q0, local_origin, u, v);
             const Point_2 E1 = project(q1, local_origin, u, v);
 
+            checked_edges.push_back(std::make_pair(E0, E1));
+
             bool proj_1_is_E0 = CGAL::internal::Splat_surface_reconstruction_3::approximately_equal<Point_2>(proj_1, E0);
             bool proj_1_is_E1 = CGAL::internal::Splat_surface_reconstruction_3::approximately_equal<Point_2>(proj_1, E1);
             bool proj_2_is_E0 = CGAL::internal::Splat_surface_reconstruction_3::approximately_equal<Point_2>(proj_2, E0);
             bool proj_2_is_E1 = CGAL::internal::Splat_surface_reconstruction_3::approximately_equal<Point_2>(proj_2, E1);
 
             if (proj_1_is_E0 && proj_2_is_E1) {
+              if (verbose) {
+                //std::cout << "Projection of point_1 matches E0 and projection of point_2 matches E1" << std::endl;
+              }
               return false;
             }
             if (proj_1_is_E1 && proj_2_is_E0) {
+              if (verbose) {
+                //std::cout << "Projection of point_1 matches E1 and projection of point_2 matches E0" << std::endl;
+              }
               return false;
             }
             Vector_2 dir_proj_1_2 = proj_2 - proj_1;
@@ -2348,19 +2521,48 @@ namespace CGAL {
             // otherwise it would be impossible to determine their order when projecting onto the 2D plane.
             if (proj_1_is_E0 || proj_2_is_E1) {
               if (dir_proj_is_parallel_to_edge) {
+                if (verbose) {
+                  //std::cout << "Projected line is parallel to the edge" << std::endl;
+                }
                 return false;
               }
             } 
             if (proj_1_is_E1 || proj_2_is_E0) {
               if (dir_proj_is_antiparallel_to_edge) {
+                if (verbose) {
+                  //std::cout << "Projected line is antiparallel to the edge" << std::endl;
+                }
                 return false;
               }
             }
 
             if (CGAL::internal::Splat_surface_reconstruction_3::intersect_2d<Point_2, Kernel>(proj_1, proj_2, E0, E1)) {
+              if (verbose) {
+                //std::cout << "Projected line intersects the edge" << std::endl;
+              }
               return false;
             }
+
+            if (verbose) {
+              //std::cout << "Projected line does not intersect the edge" << std::endl;
+            }
           }
+        }
+
+        if (verbose) {
+          std::cout << "Starting projection check for point_1=" << point_1 << " and point_2=" << point_2 << std::endl;
+
+          std::cout << "proj_1 = (" << proj_1.x() << ", " << proj_1.y() << ")" << std::endl;
+          std::cout << "proj_2 = (" << proj_2.x() << ", " << proj_2.y() << ")" << std::endl;
+
+          std::cout << "checked_edges = [";
+
+          for (const auto& edge : checked_edges) {
+            const Point_2& E0 = edge.first;
+            const Point_2& E1 = edge.second;
+            std::cout << "((" << E0.x() << ", " << E0.y() << "), (" << E1.x() << ", " << E1.y() << ")), ";
+          }
+          std::cout << "]" << std::endl;
         }
 
         return true;
