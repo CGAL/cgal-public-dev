@@ -5,3 +5,5 @@ pyvista
 pyvista[jupyter]
 matplotlib
 vtk
+
+trimesh

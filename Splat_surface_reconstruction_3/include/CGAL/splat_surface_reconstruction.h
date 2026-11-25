@@ -44,6 +44,7 @@
 #include <CGAL/internal/Splat_surface_reconstruction_3/geometry_utils.h>
 #include <CGAL/internal/Splat_surface_reconstruction_3/splat_surface_approximation.h>
 #include <CGAL/internal/Splat_surface_reconstruction_3/mesh_surface_approximation.h>
+#include <CGAL/internal/Splat_surface_reconstruction_3/triangulation.h>
 
 
 namespace CGAL {
@@ -363,7 +364,9 @@ namespace CGAL {
 
           push_candidates_from_vertex(nv);
 
-          if (num_vertices(mesh_) % 1000 == 0) { // Print progress every 1000 vertices
+          if ((num_vertices(mesh_) < 100 && num_vertices(mesh_) % 10 == 0)
+           || (num_vertices(mesh_) < 1000 && num_vertices(mesh_) % 100 == 0)
+           || (num_vertices(mesh_) % 1000 == 0)) {
             std::cout << num_vertices(mesh_) << " vertices in mesh." << "\n";
             export_halfedge_mesh_json(mesh_, ("progress_" + std::to_string(num_vertices(mesh_)) + ".json").c_str());
           }
@@ -379,7 +382,8 @@ namespace CGAL {
         export_halfedge_mesh_json(mesh_, "before_face_filling.json");
 
         std::cout<<"Setting Faces..." << std::endl;
-        fill_faces_from_next_cycles();
+        CGAL::internal::Splat_surface_reconstruction_3::Triangulation<Kernel, TriangleMesh> triangulation(mesh_, grid_, surface_approximation_.get(), mesh_vertices_per_cell_, normals_pm_);
+        triangulation.triangulate();
 
         //assert_valid_triangle_faces();
 
@@ -1283,6 +1287,7 @@ namespace CGAL {
                        const Vector_3& normal) {
 
         const auto null_h = boost::graph_traits<TriangleMesh>::null_halfedge();
+        const auto null_f = boost::graph_traits<TriangleMesh>::null_face();
         const double two_pi = 2.0 * std::acos(-1.0);
 
         const Point_3 p0 = get(points_pm_, v0);
@@ -1295,9 +1300,11 @@ namespace CGAL {
         CGAL_assertion(v1 != nv);
 
         // The candidate triangle must not be degenerate.
-        const Vector_3 e01 = p1 - p0;
-        const Vector_3 e0n = pn - p0;
-        CGAL_assertion(CGAL::cross_product(e01, e0n) != CGAL::NULL_VECTOR);
+        {
+          const Vector_3 e01 = p1 - p0;
+          const Vector_3 e0n = pn - p0;
+          CGAL_assertion(CGAL::cross_product(e01, e0n) != CGAL::NULL_VECTOR);
+        }
 
         // All three points should be distinct.
         CGAL_assertion(p0 != p1);
@@ -1307,8 +1314,72 @@ namespace CGAL {
         // Normalize the box normals before using them to construct tangent frames.
         Vector_3 n0 = CGAL::internal::Splat_surface_reconstruction_3::normalize_vec<Vector_3, FT>(surface_approximation_->box_normal(p0));
         Vector_3 n1 = CGAL::internal::Splat_surface_reconstruction_3::normalize_vec<Vector_3, FT>(surface_approximation_->box_normal(p1));
-        //Vector_3 n = CGAL::internal::Splat_surface_reconstruction_3::normalize_vec<Vector_3, FT>(n0+n1);
         Vector_3 n2 = CGAL::internal::Splat_surface_reconstruction_3::normalize_vec<Vector_3, FT>(surface_approximation_->box_normal(pn));
+
+
+        // struct Wedge {
+        //   halfedge_descriptor in;   // incoming front halfedge; wedge is (in, next(in))
+        //   double margin;            // >0: new direction is inside the wedge
+        //   halfedge_descriptor key;  // canonical id of the next()-cycle
+        // };
+
+        auto ccw_angle = [&](const Vector_3& a, const Vector_3& b, const Vector_3& nrm) {
+          double s = CGAL::to_double(CGAL::cross_product(a, b) * nrm);
+          double c = CGAL::to_double(a * b);
+          double t = std::atan2(s, c);
+          return t < 0 ? t + two_pi : t;
+        };
+
+        // auto cycle_key = [&](halfedge_descriptor h) {
+        //   halfedge_descriptor m = h, c = h;
+        //   std::size_t guard = 0;
+        //   do { if (c < m) m = c; c = next(c, mesh_); }
+        //   while (c != h && ++guard < 1000000);
+        //   CGAL_assertion(c == h);
+        //   return m;
+        // };
+
+        // auto wedges_at = [&](vertex_descriptor v, const Vector_3& nrm) {
+        //   std::vector<Wedge> out;
+        //   const Point_3 pv = get(points_pm_, v);
+        //   const Vector_3 dnew = pn - pv;
+        //   for (halfedge_descriptor a : halfedges_around_target(v, mesh_)) {
+        //     if (face(a, mesh_) != null_f) continue;
+        //     halfedge_descriptor b = next(a, mesh_);                 // outgoing from v
+        //     Vector_3 dout = get(points_pm_, target(b, mesh_)) - pv;
+        //     Vector_3 din  = get(points_pm_, source(a, mesh_)) - pv;
+        //     double sweep = ccw_angle(dout, din, nrm);
+        //     if (sweep == 0.0) sweep = two_pi;                       // degree-1 vertex
+        //     double theta = ccw_angle(dout, dnew, nrm);
+        //     out.push_back({a, std::min(theta, sweep - theta), cycle_key(a)});
+        //   }
+        //   return out;
+        // };
+
+        // auto W0 = wedges_at(v0, n0);
+        // auto W1 = wedges_at(v1, n1);
+        // double best = -std::numeric_limits<double>::infinity();
+        // halfedge_descriptor h2 = null_h, g1 = null_h;
+        // bool merging = false;
+
+        // for (const auto& w0 : W0)
+        //   for (const auto& w1 : W1) {
+        //     double s = std::min(w0.margin, w1.margin);
+        //     bool same = (w0.key == w1.key);
+        //     // Prefer a same-cycle split on near-ties, since it needs no extra justification.
+        //     if (s > best + 1e-12 || (std::abs(s - best) <= 1e-12 && same && merging)) {
+        //       best = s; h2 = w0.in; g1 = w1.in; merging = !same;
+        //     }
+        //   }
+
+        // if (h2 == null_h || best <= 0.0) return false;
+        // halfedge_descriptor h1 = opposite(next(h2, mesh_), mesh_);
+        // halfedge_descriptor g2 = opposite(next(g1, mesh_), mesh_);
+
+
+
+
+
 
         // Construct an oriented tangent frame. The sign of v is adjusted so that
         // cross(u,v) agrees with the supplied normal.
@@ -1446,6 +1517,13 @@ namespace CGAL {
         // Compute the local ordering using parent normals.
         auto [h1, h2] = choose_closest_ccw_halfedges(v0, pn, n0);
         auto [g2, g1] = choose_closest_ccw_halfedges(v1, pn, n1);
+        auto [h1_alt, h2_alt] = choose_closest_ccw_halfedges(v0, pn, n1);
+        auto [g2_alt, g1_alt] = choose_closest_ccw_halfedges(v1, pn, n0);
+
+        if (h1 != h1_alt || h2 != h2_alt || g1 != g1_alt || g2 != g2_alt) {
+          return false;
+        }
+
 
         // std::cout << "\n[BUILD_GRAPH ITERATION]" << std::endl;
         // std::cout << "v0: " << v0 << " v1: " << v1 << std::endl;
@@ -1471,8 +1549,6 @@ namespace CGAL {
 
         // Ensure that the selected halfedges are oriented from the parent vertex to
         // the other vertex. If not, flip them to their opposite halfedge.
-
-        const auto null_f = boost::graph_traits<TriangleMesh>::null_face();
 
         if (h1 != null_h) {
           if (target(h1, mesh_) != v0) h1 = opposite(h1, mesh_);
@@ -1506,6 +1582,37 @@ namespace CGAL {
           CGAL_assertion(face(g2, mesh_) == null_f);
         }
 
+        const auto [e01, has_edge] = halfedge(v0, v1, mesh_);
+        if (has_edge) {
+          const halfedge_descriptor e10 = opposite(e01, mesh_);
+
+          const bool side_a = (g2 == e01 && h2 == e10);  // new vertex on one side of the edge
+          const bool side_b = (g1 == e01 && h1 == e10);  // new vertex on the other side
+
+          // Neither: the edge isn't adjacent to nv at one or both parents
+          // (the projections put other edges in between), or the parents disagree on the side.
+          if (!side_a && !side_b) return false;
+
+          // The chosen side must actually be a front side and be topologically continuous.
+          if (side_a && (next(g1, mesh_) != h2)) return false;
+          if (side_b && (next(h2, mesh_) != g1)) return false;
+        }
+
+
+        const std::size_t cap = num_halfedges(mesh_) + 8;
+
+        // const Vector_3 t = CGAL::cross_product(p1 - p0, pn - p0);
+        // const double s0 = CGAL::to_double(t * n0);
+        // const double s1 = CGAL::to_double(t * n1);
+
+        // // Parents must agree on which side of the virtual edge nv lies.
+        // if ((s0 > 0.0) != (s1 > 0.0)) return false;
+
+        // // Reject near-degenerate cases where a normal is almost parallel to the
+        // // triangle plane, since the sign is meaningless there.
+        // const double tl = std::sqrt(CGAL::to_double(t.squared_length()));
+        // if (std::abs(s0) < 1e-6 * tl || std::abs(s1) < 1e-6 * tl) return false;
+
         // If there exists an edge between v0 and v1, it should be represented by g2 and h2.
         if (halfedge(v0, v1, mesh_).second) {
 
@@ -1521,7 +1628,7 @@ namespace CGAL {
             CGAL_assertion(h2 == opposite(g2, mesh_));
 
             if (next(g1, mesh_) != h2) {
-              std::cout << "Debugging halfedge mesh: next(h1, mesh_) != g2" << std::endl;
+              std::cout << "Debugging halfedge mesh: next(g1, mesh_) != h2" << std::endl;
               std::cout << "h1: " << h1 << " next(h1, mesh_): " << next(h1, mesh_) << std::endl;
               std::cout << "g2: " << g2 << " next(g2, mesh_): " << next(g2, mesh_) << std::endl;
               std::cout << "g1: " << g1 << " next(g1, mesh_): " << next(g1, mesh_) << std::endl;
@@ -1541,7 +1648,7 @@ namespace CGAL {
 
             if (next(h2, mesh_) != g1) {
 
-              std::cout << "Debugging halfedge mesh: next(g2, mesh_) != h1" << std::endl;
+              std::cout << "Debugging halfedge mesh: next(h2, mesh_) != g1" << std::endl;
               std::cout << "v0: " << v0 << " v1: " << v1 << std::endl;
               std::cout << "g2: " << g2 << " next(g2, mesh_): " << next(g2, mesh_) << std::endl;
               std::cout << "h1: " << h1 << " next(h1, mesh_): " << next(h1, mesh_) << std::endl;
@@ -1710,701 +1817,6 @@ namespace CGAL {
       }
 
       /**
-       * @brief Converts closed `next()` cycles into polygonal faces.
-       *
-       * Every unassigned halfedge is used as the starting point of a boundary walk.
-       * Closed cycles containing at least three halfedges are passed to the ear
-       * clipping stage.
-       *
-       * Cycles that do not close within the safety limit are ignored.
-      */
-      void fill_faces_from_next_cycles()
-      {
-        const auto null_h = boost::graph_traits<TriangleMesh>::null_halfedge();
-        const auto null_f = boost::graph_traits<TriangleMesh>::null_face();
-
-        // Walk the current `next()` graph starting from an unassigned halfedge.
-        for (halfedge_descriptor start : halfedges(mesh_)) {
-          CGAL_assertion(start != null_h);
-
-          // Only keep halfedges that are not yet assigned to a face.
-          if (face(start, mesh_) != null_f) {
-            continue;
-          }
-
-          std::vector<halfedge_descriptor> cycle;
-          cycle.reserve(16);
-
-          halfedge_descriptor h = start;
-          const std::size_t max_steps = (std::min)((std::size_t)num_halfedges(mesh_), std::size_t(1000)); // If cycle is too long, it is considered a hole.
-          bool closed = false;
-
-          for (std::size_t i = 0; i < max_steps; ++i)
-          {
-            CGAL_assertion(h != null_h);
-
-            if (face(h, mesh_) != null_f) {
-              std::cout << "Encountered a halfedge that is already assigned to a face." << std::endl;
-            }
-            CGAL_assertion(face(h, mesh_) == null_f);
-
-            cycle.push_back(h);
-
-            h = next(h, mesh_);
-            CGAL_assertion(h != null_h);
-
-            if (h == start) {
-              closed = true;
-              break;
-            }
-          }
-
-          CGAL_assertion(cycle.size() >= 3);
-
-          // Only closed cycles with at least three halfedges can represent polygonal faces
-          if (!closed || cycle.size() < 3) {
-            continue;
-          }
-
-          // Ear clipping converts the polygon cycle into triangle faces while preserving
-          // the existing halfedge connectivity.
-          // TODO: should this have any reason to fail?
-          bool success = ear_clip_and_add_faces(cycle);
-
-          // Check that each halfedge in the cycle is now assigned to a non-null face
-          if (success) {
-            for (halfedge_descriptor h : cycle) {
-              if (face(h, mesh_) == null_f) {
-                std::cerr << "Halfedge " << h << " has null face!" << std::endl;
-                export_halfedge_mesh_json(
-                  mesh_,
-                  "mesh_debug_null_face.json"
-                );
-              }
-              CGAL_assertion(face(h, mesh_) != null_f);
-            }
-          }
-        }
-      }
-
-      std::vector<std::pair<double, std::size_t>> find_ear_candidates(
-          const std::vector<halfedge_descriptor>& cycle,
-          const std::vector<vertex_descriptor>& verts,
-          const std::vector<int>& idx)
-      {
-        // Verify inputs
-        CGAL_assertion(cycle.size() >= 3);
-        CGAL_assertion(verts.size() == cycle.size());
-        CGAL_assertion(idx.size() == cycle.size());
-
-        // The cycle must be well-formed (properly connected).
-        for (std::size_t i = 0; i < cycle.size(); ++i) {
-          const halfedge_descriptor h = cycle[i];
-          const halfedge_descriptor h_next = cycle[(i+1) % cycle.size()];
-
-          CGAL_assertion(next(h, mesh_) == h_next);
-          CGAL_assertion(target(h, mesh_) == source(h_next, mesh_));
-          CGAL_assertion(source(h, mesh_) == verts[i]);
-          CGAL_assertion(target(h, mesh_) == verts[(i+1) % cycle.size()]);
-        }
-        
-
-        std::vector<std::pair<double, std::size_t>> ear_candidates;
-
-        // 2D orientation test.
-        const auto orient2 = [](const Point_2& a, const Point_2& b, const Point_2& c) {
-          return CGAL::orientation(a, b, c);
-        };
-
-        for (std::size_t i = 0; i < idx.size(); ++i)
-        {
-          // Candidate ear = (prev,current,next)
-          const std::size_t i0 = idx[(i + idx.size() - 1) % idx.size()];
-          const std::size_t i1 = idx[i];
-          const std::size_t i2 = idx[(i + 1) % idx.size()];
-
-          if (verts[i0] == verts[i2])
-            continue;
-
-          // If there already exists a connection between a and c, we cannot cut this ear 
-          auto [he_ac, exists_ac] = halfedge(verts[i0], verts[i2], mesh_);
-          if (exists_ac) {
-            continue;
-          }
-
-          const Point_3& a3 = get(points_pm_, verts[i0]);
-          const Point_3& b3 = get(points_pm_, verts[i1]);
-          const Point_3& c3 = get(points_pm_, verts[i2]);
-
-          // CHANGED: using normals_pm for angle computation vs box normal
-          const Vector_3 b_box_normal = surface_approximation_->box_normal(b3);
-          const Vector_3 b_normal = get(normals_pm_, verts[i1]);
-          // Vector_3 b_cross_normal = CGAL::cross_product(a3 - b3, c3 - b3);
-          // if (b_cross_normal * b_box_normal < 0)
-          //   b_cross_normal = -b_cross_normal;
-          
-
-
-          bool wrong_orientation_3d_new = CGAL::internal::Splat_surface_reconstruction_3::orient3<Point_3, Vector_3>(a3, b3, c3, b_box_normal) != CGAL::LEFT_TURN;
-          //bool wrong_orientation_3d_splat_normal = CGAL::internal::Splat_surface_reconstruction_3::orient3<Point_3, Vector_3>(a3, b3, c3, b_normal) != CGAL::LEFT_TURN;
-
-          // Positive: left turn, negative: right turn in 3D projection.
-          if (wrong_orientation_3d_new)
-          {
-            // This is fine since it can happen to concave polygons
-            continue;
-          }
-
-          // check that it doesnt intersect things
-          // if (!projection_check(a3, c3, b_box_normal))
-          //   continue;
-
-          // CHANGED: removed 2D intersection check
-
-          //const double ang = compute_triangle_angle(a3, b3, c3, b_normal);
-          const double ang = CGAL::approximate_angle(a3-b3, c3-b3);
-          ear_candidates.emplace_back(ang, i); // Store candidate together with its interior angle.
-        }
-
-        static int target_ear_count = 0;
-
-        return ear_candidates;
-      }
-
-      Point_2 project(const Point_3& p, const Point_3& origin, const Vector_3& u, const Vector_3& v) const {
-        return Point_2(CGAL::to_double((p - origin) * u),
-                       CGAL::to_double((p - origin) * v));
-      }
-
-      double compute_triangle_angle(const Point_3& a, const Point_3& b, const Point_3& c, const Vector_3& reference_normal) const {
-        // First project the points onto the plane defined by the reference normal.
-        const Vector_3 n = reference_normal;
-        const Vector_3 u = (b - a) - ((b - a) * n) * n;
-        const Vector_3 v = CGAL::cross_product(n, u);
-        const Point_2 pa = project(a, a, u, v);
-        const Point_2 pb = project(b, a, u, v);
-        const Point_2 pc = project(c, a, u, v);
-
-        // Compute the interior angle at vertex b in the projected 2D triangle.
-        const double angle = CGAL::internal::Splat_surface_reconstruction_3::triangle_angle<Point_2>(pa, pb, pc);
-        return angle;
-      }
-
-
-      bool contains_subcycle(const std::vector<vertex_descriptor>& cycle)
-      {
-        std::vector<vertex_descriptor> path;
-        path.reserve(cycle.size());
-
-        for (const auto& v : cycle)
-        {
-          if (path.size() >= 2 && path[path.size() - 2] == v)
-          {
-            path.pop_back();
-          }
-          else if (std::find(path.begin(), path.end(), v) != path.end())
-          {
-            return true;
-          }
-          else
-          {
-            path.push_back(v);
-          }
-        }
-
-        // The input itself is a cycle, so the first and last vertices
-        // being equal is not a subcycle.
-        return false;
-      }
-
-      /**
-       * @brief Triangulates a polygonal halfedge cycle using ear clipping.
-       *
-       * The cycle is projected once onto a local tangent plane. Valid ears are
-       * identified using 2D orientation tests, containment tests, and a 3D normal
-       * consistency test. Candidate ears are ordered by their interior angle.
-       *
-       * After an ear is committed, the halfedge cycle is updated and the remaining
-       * polygon is processed again. When only three halfedges remain, the final
-       * triangle is created directly.
-       *
-       * @param cycle Halfedge cycle representing a polygon boundary.
-       * @return True if the polygon was successfully triangulated, false otherwise.
-      */
-      bool ear_clip_and_add_faces(std::vector<halfedge_descriptor> cycle) {
-        CGAL_assertion(cycle.size() >= 3);
-
-        // 2D orientation test.
-        const auto orient2 = [](const Point_2& a, const Point_2& b, const Point_2& c) {
-          return CGAL::orientation(a, b, c);
-        };
-
-        std::vector<vertex_descriptor> verts;
-        verts.reserve(cycle.size());
-        for (halfedge_descriptor h : cycle) {
-          verts.push_back(source(h, mesh_));
-        }
-
-        // --------------------------------------------------------------------------
-        // Extract the current polygon vertices.
-        //
-        // A polygon cycle must contain each vertex only once. Repeated vertices mean
-        // that the halfedge walk is actually a pinched/multi-cycle boundary and cannot
-        // be safely triangulated as a simple polygon.
-        // --------------------------------------------------------------------------
-        // TODO fix this check
-        // if (contains_subcycle(verts)) {
-        //   std::cerr << "Warning: Ear clipping failed: cycle contains repeated vertices. Can result in holes.\n";
-        //   for (halfedge_descriptor h : cycle) {
-        //     vertex_descriptor v = source(h, mesh_);
-        //     std::cerr << "  Vertex " << v << " at " << get(points_pm_, v) << "\n";
-        //     std::cerr << "  Halfedge " << h << "\n";
-        //   }
-        //   export_halfedge_mesh_json(mesh_, "ear_clipping_failed.json");
-        // }
-        // CGAL_assertion(!contains_subcycle(verts));
-
-        // Iteratively remove one ear until only one triangle remains.
-        while (cycle.size() > 3) {
-          verts.clear();
-
-          verts.reserve(cycle.size());
-          for (halfedge_descriptor h : cycle)
-            verts.push_back(source(h, mesh_));
-
-          std::vector<int> idx(cycle.size());
-          std::iota(idx.begin(), idx.end(), 0);
-
-          // ----------------------------------------------------------------------
-          // Find every valid ear.
-          // ----------------------------------------------------------------------
-
-          std::vector<std::pair<double, std::size_t>> ear_candidates
-            = find_ear_candidates(
-                cycle,
-                verts,
-                idx
-              );
-          
-          // There should always be at least one valid ear unless the polygon has 3 or fewer vertices.
-          bool found_ear = !ear_candidates.empty();
-
-          if (!found_ear && cycle.size() > 3) {
-            // Attempt manual triangulation for the remaining vertices.
-            std::vector<std::size_t> ear_clip_stack = triangulate_cycle(verts);
-            for (std::size_t v_idx : ear_clip_stack) {
-              bool success = commit_ear_step(cycle, v_idx);
-            }
-            return true;
-          }
-
-          // There should always be at least one valid ear unless the polygon has 3 or fewer vertices.
-          CGAL_assertion(found_ear || cycle.size() <= 3);
-
-          // ----------------------------------------------------
-          // commit_ear_step must:
-          //  - add the ear triangle face,
-          //  - update the mesh halfedge wiring,
-          //  - erase the ear vertex from 'cycle'.
-          // ----------------------------------------------------
-
-          // Try ears from smallest angle to largest until one can be inserted topologically.
-          std::sort(ear_candidates.begin(), ear_candidates.end());
-          bool ear_committed = false;
-          for (const auto& [angle, best_pos] : ear_candidates) {
-            // commit_ear_step will now always return true, so no need to check its return value.
-            // std::cout << "Trying to commit ear at position " << best_pos << " with angle " << angle << std::endl;
-            // std::cout << "That is vertex " << verts[best_pos].idx() << std::endl;
-            CGAL_assertion(commit_ear_step(cycle, best_pos));
-            break;
-          }
-          ear_committed = true;
-
-          // This code really shouldn't be reached
-          if (!ear_committed) {
-            if (cycle.size() == 4) {
-              for (std::size_t i = 0; i < cycle.size(); ++i) {
-                commit_ear_step(cycle, i);
-              }
-            }
-            return true;
-          }
-        }
-
-        CGAL_assertion(cycle.size() == 3);
-
-        // Commit the last remaining triangle.
-        if (cycle.size() == 3)
-        {
-          CGAL_assertion(commit_ear_step(cycle, 1));
-        }
-
-        CGAL_assertion(cycle.empty());
-
-        return true;
-      }
-
-      /**
-       * @brief Commits one ear removal to the halfedge mesh.
-       *
-       * For an ear
-       *
-       *   a -> b -> c
-       *
-       * a new diagonal `a -> c` is created, the triangle `a-b-c` is assigned a face,
-       * and the remaining polygon boundary is rewired to replace
-       *
-       *   a -> b -> c
-       *
-       * by
-       *
-       *   a -> c.
-       *
-       * The supplied cycle is updated to remove the ear vertex.
-       *
-       * @param cycle Current polygon halfedge cycle.
-       * @param ear_pos Position of the ear vertex in `cycle`.
-       *
-       * @return `true` if the ear was successfully committed.
-      */
-      bool commit_ear_step(std::vector<halfedge_descriptor>& cycle,
-                           std::size_t ear_pos) {
-        const auto null_h = boost::graph_traits<TriangleMesh>::null_halfedge();
-        const auto null_f = boost::graph_traits<TriangleMesh>::null_face();
-        const auto null_v = boost::graph_traits<TriangleMesh>::null_vertex();
-
-        const std::size_t n = cycle.size();
-
-        // Ensure that the cycle has at least three vertices and the ear position is valid.
-        CGAL_assertion(n >= 3);
-        CGAL_assertion(ear_pos < n);
-
-        // The final cycle already consists of exactly three halfedges, so no new
-        // diagonal is needed. Convert the cycle directly into a triangular face.
-        if (n == 3) {
-
-          // Here we must have a valid cycle of three triangles
-          CGAL_assertion(cycle[0] != null_h && cycle[1] != null_h && cycle[2] != null_h);
-          CGAL_assertion(target(cycle[0], mesh_) == source(cycle[1], mesh_));
-          CGAL_assertion(target(cycle[1], mesh_) == source(cycle[2], mesh_));
-          CGAL_assertion(target(cycle[2], mesh_) == source(cycle[0], mesh_));
-          CGAL_assertion(face(cycle[0], mesh_) == null_f);
-          CGAL_assertion(face(cycle[1], mesh_) == null_f);
-          CGAL_assertion(face(cycle[2], mesh_) == null_f);
-          CGAL_assertion(next(cycle[0], mesh_) == cycle[1]);
-          CGAL_assertion(next(cycle[1], mesh_) == cycle[2]);
-          CGAL_assertion(next(cycle[2], mesh_) == cycle[0]);
-
-          face_descriptor f = add_face(mesh_);
-          CGAL_assertion(f != null_f);
-
-          set_halfedge(f, cycle[0], mesh_);
-          for (halfedge_descriptor h : cycle) {
-            set_face(h, f, mesh_);
-          }
-
-          // This shouldn't be necessary with the assertions above
-          // set_next(cycle[0], cycle[1], mesh_);
-          // set_next(cycle[1], cycle[2], mesh_);
-          // set_next(cycle[2], cycle[0], mesh_);
-
-          cycle.clear();
-          return true;
-        }
-
-        const std::size_t i_ab     = (ear_pos + n - 1) % n;
-        const std::size_t i_bc     = ear_pos;
-        const std::size_t i_before = (ear_pos + n - 2) % n;
-        const std::size_t i_after  = (ear_pos + 1) % n;
-
-        // Identify the two halfedges entering and leaving the ear vertex.
-        halfedge_descriptor h_ab = cycle[i_ab];
-        halfedge_descriptor h_bc = cycle[i_bc];
-
-        CGAL_assertion(h_ab != null_h && h_bc != null_h);
-        if (h_ab == null_h || h_bc == null_h) {
-          return false;
-        }
-
-        const vertex_descriptor a = source(h_ab, mesh_);
-        const vertex_descriptor b = target(h_ab, mesh_);
-        const vertex_descriptor c = target(h_bc, mesh_);
-
-        CGAL_assertion(a != null_v && b != null_v && c != null_v);
-        CGAL_assertion(source(h_bc, mesh_) == b);
-
-        if (source(h_bc, mesh_) != b) {
-          return false;
-        }        
-
-        // Create the diagonal a -> c. Its opposite halfedge c -> a is used to close
-        // the new triangular face.
-        halfedge_descriptor h_ac = create_halfedge(a, c);
-        halfedge_descriptor h_ca = opposite(h_ac, mesh_);
-
-        // The two boundary halfedges of the ear must not already belong to faces.
-        CGAL_assertion(face(h_ac, mesh_) == null_f && face(h_ca, mesh_) == null_f);
-        CGAL_assertion(face(h_ab, mesh_) == null_f && face(h_bc, mesh_) == null_f);
-        if (face(h_ac, mesh_) != null_f && face(h_ca, mesh_) != null_f) {
-          std::cout << "both new halfedges already belong to a face" << std::endl;
-          return false;
-        }
-        if (face(h_ab, mesh_) != null_f || face(h_bc, mesh_) != null_f) {
-          std::cout << "one of the boundary halfedges already belongs to a face" << std::endl;
-          return false;
-        }
-        
-        // Construct the new triangular face:
-        //     a -> b -> c -> a
-        face_descriptor f = add_face(mesh_);
-        CGAL_assertion(f != null_f);
-        if (f == null_f) {
-          return false;
-        }
-
-        if (face(h_ca, mesh_) == null_f) {
-          set_halfedge(f, h_ab, mesh_);
-
-          set_face(h_ab, f, mesh_);
-          set_face(h_bc, f, mesh_);
-          set_face(h_ca, f, mesh_);
-
-          set_next(h_ab, h_bc, mesh_);
-          set_next(h_bc, h_ca, mesh_);
-          set_next(h_ca, h_ab, mesh_);
-        }
-
-        // Rewire the remaining boundary:
-        // ... -> a -> b -> c -> ...
-        // becomes
-        // ... -> a -> c -> ...
-        halfedge_descriptor h_before = cycle[i_before];
-        halfedge_descriptor h_after  = cycle[i_after];
-        CGAL_assertion(h_before != null_h && h_after != null_h);
-
-        set_next(h_before, h_ac, mesh_);
-        set_next(h_ac, h_after, mesh_);
-
-        // Update the explicit cycle representation so that the removed ear vertex
-        // is no longer part of the polygon being triangulated.
-        cycle[i_ab] = h_ac;
-        cycle.erase(cycle.begin() + static_cast<std::ptrdiff_t>(i_bc));
-
-        // Verify that the cycle is still valid after removing the ear vertex.
-        for (std::size_t i = 0; i < cycle.size(); ++i) {
-          CGAL_assertion(next(cycle[i], mesh_) == cycle[(i + 1) % cycle.size()]);
-          CGAL_assertion(target(cycle[i], mesh_) == source(cycle[(i + 1) % cycle.size()], mesh_));
-          CGAL_assertion(face(cycle[i], mesh_) == null_f);
-        }
-
-        // Verify that the newly created face has the correct halfedges.
-        CGAL_assertion(face(h_ab, mesh_) == f);
-        CGAL_assertion(face(h_bc, mesh_) == f);
-        CGAL_assertion(face(h_ca, mesh_) == f);
-        CGAL_assertion(next(h_ab, mesh_) == h_bc);
-        CGAL_assertion(next(h_bc, mesh_) == h_ca);
-        CGAL_assertion(next(h_ca, mesh_) == h_ab);
-        CGAL_assertion(source(h_ab, mesh_) == a);
-        CGAL_assertion(source(h_bc, mesh_) == b);
-        CGAL_assertion(source(h_ca, mesh_) == c);
-        CGAL_assertion(target(h_ab, mesh_) == b);
-        CGAL_assertion(target(h_bc, mesh_) == c);
-        CGAL_assertion(target(h_ca, mesh_) == a);
-
-        return true;
-      }
-
-      std::vector<std::size_t> triangulate_cycle(const std::vector<vertex_descriptor>& cycle) {
-
-        std::cout << "Triangulating cycle of size " << cycle.size() << std::endl;
-        for (std::size_t i = 0; i < cycle.size(); ++i) {
-          std::cout << "  cycle[" << i << "] = " << cycle[i] << std::endl;
-        }
-
-        std::vector<std::size_t> clipped_vertices;
-        std::vector<bool> is_cycle_vertex_clipped(cycle.size(), false);
-        std::size_t num_ears_remaining = cycle.size();
-        bool ok = triangulate_cycle(cycle, is_cycle_vertex_clipped, num_ears_remaining, clipped_vertices);
-
-        std::cout << "Triangulation result: " << (ok ? "success" : "failure") << std::endl;
-        std::cout << "Clipped vertices stack: ";
-        for (std::size_t i = 0; i < clipped_vertices.size(); ++i) {
-          std::cout << clipped_vertices[i] << " ";
-        }
-        std::cout << std::endl;
-
-        return clipped_vertices;
-      }
-
-      bool triangulate_cycle(const std::vector<vertex_descriptor>& cycle,
-        std::vector<bool>& is_cycle_vertex_clipped,
-        std::size_t num_ears_remaining,
-        std::vector<std::size_t>& clipped_vertices_stack)
-      {
-        if (num_ears_remaining < 3)
-          return false;
-
-        // Exactly one triangle is left
-        if (num_ears_remaining == 3) {
-          // Find the three remaining vertices
-          std::vector<std::size_t> remaining_vertices;
-          for (std::size_t i = 0; i < cycle.size(); ++i) {
-            if (!is_cycle_vertex_clipped[i])
-              remaining_vertices.push_back(i);
-          }
-          CGAL_assertion(remaining_vertices.size() == 3);
-
-          // Clip one remaining triangle by adding one of its vertices to the clipped vertices stack.
-          clipped_vertices_stack.push_back(remaining_vertices[0]);
-
-          if (is_triangulation_geometrically_valid(cycle, clipped_vertices_stack))
-            return true;
-
-          clipped_vertices_stack.pop_back();
-          return false;
-        }
-
-        // Try clipping every remaining ear
-        for (std::size_t i = 0; i < cycle.size(); ++i) {
-          // Skip vertices that have already been clipped.
-          if (is_cycle_vertex_clipped[i])
-            continue;
-
-          // Clip the ear
-          clipped_vertices_stack.push_back(i);
-          is_cycle_vertex_clipped[i] = true;
-
-          if (triangulate_cycle(cycle, is_cycle_vertex_clipped, num_ears_remaining - 1, clipped_vertices_stack))
-            return true;
-
-          // Undo the clipping of the ear.
-          clipped_vertices_stack.pop_back();
-          is_cycle_vertex_clipped[i] = false;
-        }
-        return false;
-      }
-
-
-      bool is_triangulation_geometrically_valid(
-        const std::vector<vertex_descriptor>& cycle,
-        const std::vector<std::size_t>& clipped_vertices_stack)
-      {
-        // Check all triangles formed by the clipped vertices stack
-        std::vector<vertex_descriptor> remaining_cycle = cycle;
-
-        for (std::size_t i = 0; i < clipped_vertices_stack.size(); ++i) {
-          const vertex_descriptor v = cycle[clipped_vertices_stack[i]];
-
-          // This ear represents a triangle formed by the ear vertex and its two adjacent vertices in the remaining cycle.
-          // Find the two adjacent vertices of the ear in the remaining cycle.
-          std::size_t ear_index = std::distance(remaining_cycle.begin(), std::find(remaining_cycle.begin(), remaining_cycle.end(), v));
-          std::size_t prev_index = (ear_index + remaining_cycle.size() - 1) % remaining_cycle.size();
-          std::size_t next_index = (ear_index + 1) % remaining_cycle.size();
-          const vertex_descriptor v_prev = remaining_cycle[prev_index];
-          const vertex_descriptor v_next = remaining_cycle[next_index];
-
-          // Check if the triangle formed by the ear and its adjacent vertices is geometrically valid.
-          if (!is_triangle_geometrically_valid(v_prev, v, v_next)) {
-            return false;
-          }
-
-          auto it = std::find(remaining_cycle.begin(), remaining_cycle.end(), v);
-          if (it != remaining_cycle.end()) {
-            remaining_cycle.erase(it);
-          }
-        }
-
-        return true;
-      }
-
-      bool is_triangle_geometrically_valid(
-        const vertex_descriptor v1,
-        const vertex_descriptor v2,
-        const vertex_descriptor v3)
-      {
-        Point_3 p1 = get(points_pm_, v1);
-        Point_3 p2 = get(points_pm_, v2);
-        Point_3 p3 = get(points_pm_, v3);
-
-        Point_3 min_point(
-          std::min({p1.x(), p2.x(), p3.x()}),
-          std::min({p1.y(), p2.y(), p3.y()}),
-          std::min({p1.z(), p2.z(), p3.z()})
-        );
-
-        Point_3 max_point(
-          std::max({p1.x(), p2.x(), p3.x()}),
-          std::max({p1.y(), p2.y(), p3.y()}),
-          std::max({p1.z(), p2.z(), p3.z()})
-        );
-
-        int min_cell_x, min_cell_y, min_cell_z;
-        int max_cell_x, max_cell_y, max_cell_z;
-
-        if (!grid_.to_grid_coordinates(min_point, min_cell_x, min_cell_y, min_cell_z))
-          return false;
-
-        if (!grid_.to_grid_coordinates(max_point, max_cell_x, max_cell_y, max_cell_z))
-          return false;
-        
-        std::unordered_set<face_descriptor> visited_faces;
-
-        for (int x = min_cell_x; x <= max_cell_x; ++x) {
-          for (int y = min_cell_y; y <= max_cell_y; ++y) {
-            for (int z = min_cell_z; z <= max_cell_z; ++z) {
-              std::size_t flat_index = grid_.flat_index(x, y, z);
-              for (const vertex_descriptor vtx : mesh_vertices_per_cell_[flat_index]) {
-                // Iterate over all attached faces
-                for (halfedge_descriptor h : halfedges_around_target(vtx, mesh_)) {
-
-                  face_descriptor f = face(h, mesh_);
-
-                  if (f == boost::graph_traits<TriangleMesh>::null_face())
-                    continue; 
-
-                  if (next(next(next(h, mesh_), mesh_), mesh_) != h) {
-                    // no triangle
-                    continue;
-                  }
-
-                  if (!visited_faces.insert(f).second)
-                    continue;
-
-                  vertex_descriptor v1 = source(h, mesh_);
-                  vertex_descriptor v2 = target(h, mesh_);
-                  vertex_descriptor v3 = target(next(h, mesh_), mesh_);
-
-                  const Point_3& q1 = get(points_pm_, v1);
-                  const Point_3& q2 = get(points_pm_, v2);
-                  const Point_3& q3 = get(points_pm_, v3);
-
-                  if (!are_triangles_compatible(p1, p2, p3, q1, q2, q3)) {
-                    return false;
-                  }
-                }
-              }
-            }
-          }
-        }
-
-        return true;
-      }
-      
-      bool are_triangles_compatible(
-        const Point_3& a,
-        const Point_3& b,
-        const Point_3& c,
-        const Point_3& d,
-        const Point_3& e,
-        const Point_3& f)
-      {
-        return !CGAL::internal::Splat_surface_reconstruction_3::triangles_conflict<Kernel>(
-          a, b, c, d, e, f
-        );
-      }
-
-
-      /**
        * @brief Checks whether a candidate is geometrically compatible with the
        *        surrounding mesh under a local planar projection.
        *
@@ -2433,8 +1845,8 @@ namespace CGAL {
 
         const Point_3 local_origin = point_2;
 
-        const Point_2 proj_1 = project(point_1, local_origin, u, v);
-        const Point_2 proj_2 = project(point_2, local_origin, u, v);
+        const Point_2 proj_1 = CGAL::internal::Splat_surface_reconstruction_3::project<Point_3, Vector_3, Point_2>(point_1, local_origin, u, v);
+        const Point_2 proj_2 = CGAL::internal::Splat_surface_reconstruction_3::project<Point_3, Vector_3, Point_2>(point_2, local_origin, u, v);
 
         auto nearby = nearby_mesh_vertices(
           center, FT(3.0) * grid_.get_box_size()
@@ -2474,8 +1886,8 @@ namespace CGAL {
             const Point_3 q0 = get(points_pm_, s);
             const Point_3 q1 = get(points_pm_, t);
 
-            const Point_2 E0 = project(q0, local_origin, u, v);
-            const Point_2 E1 = project(q1, local_origin, u, v);
+            const Point_2 E0 = CGAL::internal::Splat_surface_reconstruction_3::project<Point_3, Vector_3, Point_2>(q0, local_origin, u, v);
+            const Point_2 E1 = CGAL::internal::Splat_surface_reconstruction_3::project<Point_3, Vector_3, Point_2>(q1, local_origin, u, v);
 
             checked_edges.push_back(std::make_pair(E0, E1));
 

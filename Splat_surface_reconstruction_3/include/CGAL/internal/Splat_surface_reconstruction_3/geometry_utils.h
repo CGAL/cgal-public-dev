@@ -829,6 +829,12 @@ bool approximately_equal_vector(const Vector& v1, const Vector& v2, const double
 }
 
 
+template <typename Point_3, typename Vector_3, typename Point_2>
+Point_2 project(const Point_3& p, const Point_3& origin, const Vector_3& u, const Vector_3& v) {
+  return Point_2(CGAL::to_double((p - origin) * u),
+                  CGAL::to_double((p - origin) * v));
+}
+
 
 } // namespace Splat_surface_reconstruction_3
 } // namespace internal

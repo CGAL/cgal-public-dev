@@ -61,13 +61,21 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
 
       write_to_obj("splats_before.obj");
 
+      std::cout << "Filtering points by normals..." << std::endl;
       filter_points_by_normals();
 
+      std::cout << "Computing block normals..." << std::endl;
       compute_block_normals();
 
+      std::cout << "Verifying block normals..." << std::endl;
+      verify_valid_block_normals();
+
+      std::cout << "Estimating individual splat sizes..." << std::endl;
       estimate_individual_splat_sizes();
 
       write_to_obj("splats_individual.obj");
+
+      std::cout << "Finished setting up splat surface approximation." << std::endl;
     }
 
 
@@ -425,6 +433,22 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
       }
 
       return block_normals_;
+    }
+
+    void verify_valid_block_normals() const {
+      for (std::size_t idx = 0; idx < block_normals_.size(); ++idx) {
+        // All point normals in a block must align with it (positive dot product with the block normal)
+        const Cell& cell = cells_[idx];
+        const Vector_3& block_normal = block_normals_[idx];
+        for (Index pid : cell.point_ids_contained) {
+          const Vector_3& point_normal = splat_normal(pid);
+          if (CGAL::to_double(point_normal * block_normal) <= 0.0) {
+            std::cerr << "Error: Point " << pid << " in block " << idx << " has a misaligned normal.\n";
+            std::cerr << "Your d value is likely too large.\n";
+            CGAL_assertion(false);
+          }
+        }
+      }
     }
 
     /**
