@@ -54,9 +54,11 @@ public:
     , surface_approximation_(surface_approximation)
     , mesh_vertices_per_cell_(mesh_vertices_per_cell)
     , normals_pm_(normals_pm) {}
+
   ~Triangulation() {}
 
   void triangulate() {
+    std::cout << "Starting triangulation..." << std::endl;
     fill_faces_from_next_cycles();
   }
   
@@ -82,6 +84,8 @@ private:
     const auto null_h = boost::graph_traits<TriangleMesh>::null_halfedge();
     const auto null_f = boost::graph_traits<TriangleMesh>::null_face();
 
+    std::size_t iteration = 0;
+
     // Walk the current `next()` graph starting from an unassigned halfedge.
     for (halfedge_descriptor start : halfedges(mesh_)) {
       CGAL_assertion(start != null_h);
@@ -102,9 +106,6 @@ private:
       {
         CGAL_assertion(h != null_h);
 
-        if (face(h, mesh_) != null_f) {
-          std::cout << "Encountered a halfedge that is already assigned to a face." << std::endl;
-        }
         CGAL_assertion(face(h, mesh_) == null_f);
 
         cycle.push_back(h);
@@ -312,6 +313,7 @@ private:
     // CGAL_assertion(!contains_subcycle(verts));
 
     // Iteratively remove one ear until only one triangle remains.
+
     while (cycle.size() > 3) {
       verts.clear();
 
@@ -332,7 +334,7 @@ private:
             verts,
             idx
           );
-      
+
       // There should always be at least one valid ear unless the polygon has 3 or fewer vertices.
       bool found_ear = !ear_candidates.empty();
 
@@ -371,7 +373,8 @@ private:
         // commit_ear_step will now always return true, so no need to check its return value.
         // std::cout << "Trying to commit ear at position " << best_pos << " with angle " << angle << std::endl;
         // std::cout << "That is vertex " << verts[best_pos].idx() << std::endl;
-        CGAL_assertion(commit_ear_step(cycle, best_pos));
+        bool success = commit_ear_step(cycle, best_pos);
+        CGAL_assertion(success);
         break;
       }
       ear_committed = true;
@@ -392,7 +395,8 @@ private:
     // Commit the last remaining triangle.
     if (cycle.size() == 3)
     {
-      CGAL_assertion(commit_ear_step(cycle, 1));
+      bool success = commit_ear_step(cycle, 1);
+      CGAL_assertion(success);
     }
 
     CGAL_assertion(cycle.empty());
@@ -545,6 +549,8 @@ private:
     // is no longer part of the polygon being triangulated.
     cycle[i_ab] = h_ac;
     cycle.erase(cycle.begin() + static_cast<std::ptrdiff_t>(i_bc));
+
+    CGAL_assertion(cycle.size() + 1 == n);
 
     // Verify that the cycle is still valid after removing the ear vertex.
     for (std::size_t i = 0; i < cycle.size(); ++i) {
