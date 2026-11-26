@@ -300,27 +300,6 @@ namespace CGAL {
           const Point_3 parent_1 = get(points_pm_, cand.first);
           const Point_3 parent_2 = get(points_pm_, cand.second);
 
-          // target at 1330 vertices
-          bool is_target = mesh_.number_of_vertices() == 1331;
-
-          if (is_target) {
-            std::cout << "Target candidate: " << cand.first << " " << cand.second << std::endl;
-            std::cout << "Running projection check with parent 1: " << cand.first << std::endl;
-            std::cout << "Parent 1 normal: " << std::endl; 
-            projection_check(cand.position, parent_1, surface_approximation_->box_normal(parent_1), true);
-            std::cout << "Parent 2 normal: " << std::endl; 
-            projection_check(cand.position, parent_1, surface_approximation_->box_normal(parent_2), true);
-            std::cout << "Self normal: " << std::endl; 
-            projection_check(cand.position, parent_1, surface_approximation_->box_normal(cand.position), true);
-            std::cout << "Running projection check with parent 2: " << cand.second << std::endl;
-            std::cout << "Parent 1 normal: " << std::endl; 
-            projection_check(cand.position, parent_2, surface_approximation_->box_normal(parent_1), true);
-            std::cout << "Parent 2 normal: " << std::endl; 
-            projection_check(cand.position, parent_2, surface_approximation_->box_normal(parent_2), true);
-            std::cout << "Self normal: " << std::endl; 
-            projection_check(cand.position, parent_2, surface_approximation_->box_normal(cand.position), true);
-          }
-
           if (!projection_check(cand.position, parent_1, surface_approximation_->box_normal(cand.position))
             || !projection_check(cand.position, parent_2, surface_approximation_->box_normal(cand.position))
             || !projection_check(cand.position, parent_1, surface_approximation_->box_normal(parent_1))
@@ -1832,8 +1811,7 @@ namespace CGAL {
       bool projection_check(
         const Point_3 point_1,
         const Point_3 point_2,
-        const Vector_3& n,
-        bool verbose=false) const
+        const Vector_3& n) const
       {
         CGAL_assertion(n != CGAL::NULL_VECTOR);
 
@@ -1857,10 +1835,6 @@ namespace CGAL {
         const FT radius = FT(2.0) * grid_.get_box_size();
         const FT height = FT(1.0) * grid_.get_box_size();
 
-        if (verbose) {
-          std::cout << "Starting projection check for point_1=" << point_1 << " and point_2=" << point_2 << std::endl;
-        }
-
         std::vector<std::pair<Point_2, Point_2>> checked_edges;
 
         for (vertex_descriptor vtx : nearby) {
@@ -1870,18 +1844,10 @@ namespace CGAL {
             continue;
           }
 
-          if (verbose) {
-            //std::cout << "Checking nearby vertex: " << vtx << std::endl;
-          }
-
 
           for (halfedge_descriptor h : halfedges_around_target(vtx, mesh_)) {
             const vertex_descriptor s = source(h, mesh_);
             const vertex_descriptor t = target(h, mesh_);
-
-            if (verbose) {
-              //std::cout << "Checking halfedge " << h << " from source " << s << " to target " << t << std::endl;
-            }
 
             const Point_3 q0 = get(points_pm_, s);
             const Point_3 q1 = get(points_pm_, t);
@@ -1897,15 +1863,9 @@ namespace CGAL {
             bool proj_2_is_E1 = CGAL::internal::Splat_surface_reconstruction_3::approximately_equal<Point_2>(proj_2, E1);
 
             if (proj_1_is_E0 && proj_2_is_E1) {
-              if (verbose) {
-                //std::cout << "Projection of point_1 matches E0 and projection of point_2 matches E1" << std::endl;
-              }
               return false;
             }
             if (proj_1_is_E1 && proj_2_is_E0) {
-              if (verbose) {
-                //std::cout << "Projection of point_1 matches E1 and projection of point_2 matches E0" << std::endl;
-              }
               return false;
             }
             Vector_2 dir_proj_1_2 = proj_2 - proj_1;
@@ -1933,48 +1893,19 @@ namespace CGAL {
             // otherwise it would be impossible to determine their order when projecting onto the 2D plane.
             if (proj_1_is_E0 || proj_2_is_E1) {
               if (dir_proj_is_parallel_to_edge) {
-                if (verbose) {
-                  //std::cout << "Projected line is parallel to the edge" << std::endl;
-                }
                 return false;
               }
             } 
             if (proj_1_is_E1 || proj_2_is_E0) {
               if (dir_proj_is_antiparallel_to_edge) {
-                if (verbose) {
-                  //std::cout << "Projected line is antiparallel to the edge" << std::endl;
-                }
                 return false;
               }
             }
 
             if (CGAL::internal::Splat_surface_reconstruction_3::intersect_2d<Point_2, Kernel>(proj_1, proj_2, E0, E1)) {
-              if (verbose) {
-                //std::cout << "Projected line intersects the edge" << std::endl;
-              }
               return false;
             }
-
-            if (verbose) {
-              //std::cout << "Projected line does not intersect the edge" << std::endl;
-            }
           }
-        }
-
-        if (verbose) {
-          std::cout << "Starting projection check for point_1=" << point_1 << " and point_2=" << point_2 << std::endl;
-
-          std::cout << "proj_1 = (" << proj_1.x() << ", " << proj_1.y() << ")" << std::endl;
-          std::cout << "proj_2 = (" << proj_2.x() << ", " << proj_2.y() << ")" << std::endl;
-
-          std::cout << "checked_edges = [";
-
-          for (const auto& edge : checked_edges) {
-            const Point_2& E0 = edge.first;
-            const Point_2& E1 = edge.second;
-            std::cout << "((" << E0.x() << ", " << E0.y() << "), (" << E1.x() << ", " << E1.y() << ")), ";
-          }
-          std::cout << "]" << std::endl;
         }
 
         return true;
