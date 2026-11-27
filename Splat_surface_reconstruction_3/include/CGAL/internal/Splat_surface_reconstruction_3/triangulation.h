@@ -92,6 +92,75 @@ private:
     std::size_t iteration = 0;
 
     // Walk the current `next()` graph starting from an unassigned halfedge.
+    // as a test, first fill all just triangles
+    for (halfedge_descriptor start : halfedges(mesh_)) {
+      CGAL_assertion(start != null_h);
+
+      // Only keep halfedges that are not yet assigned to a face.
+      if (face(start, mesh_) != null_f) {
+        continue;
+      }
+
+      std::vector<halfedge_descriptor> cycle;
+      cycle.reserve(16);
+
+      halfedge_descriptor h = start;
+      const std::size_t max_steps = (std::min)((std::size_t)num_halfedges(mesh_), std::size_t(1000)); // If cycle is too long, it is considered a hole.
+      bool closed = false;
+
+      for (std::size_t i = 0; i < max_steps; ++i)
+      {
+        CGAL_assertion(h != null_h);
+
+        CGAL_assertion(face(h, mesh_) == null_f);
+
+        cycle.push_back(h);
+
+        h = next(h, mesh_);
+        CGAL_assertion(h != null_h);
+
+        if (h == start) {
+          closed = true;
+          break;
+        }
+      }
+
+      if (cycle.size() != 3)
+        continue;
+
+      // Only closed cycles with at least three halfedges can represent polygonal faces
+      if (!closed || cycle.size() < 3) {
+        continue;
+      }
+
+      // Ear clipping converts the polygon cycle into triangle faces while preserving
+      // the existing halfedge connectivity.
+      // TODO: should this have any reason to fail?
+      bool success;
+      if (use_cgal_triangulation_) {
+        CGAL::Polygon_mesh_processing::triangulate_hole(mesh_, start);
+        success = true;
+      } else {
+        success = ear_clip_and_add_faces(cycle);
+      }
+
+      // Check that each halfedge in the cycle is now assigned to a non-null face
+      if (success) {
+        for (halfedge_descriptor h : cycle) {
+          CGAL_assertion(face(h, mesh_) != null_f);
+        }
+      }
+    }
+
+    // Write output.
+    if (!CGAL::IO::write_polygon_mesh("pre_polygon_filling.obj", mesh_))
+    {
+      std::cerr << "Error: could not write output mesh!"
+                << std::endl;
+    }
+
+
+    // Walk the current `next()` graph starting from an unassigned halfedge.
     for (halfedge_descriptor start : halfedges(mesh_)) {
       CGAL_assertion(start != null_h);
 

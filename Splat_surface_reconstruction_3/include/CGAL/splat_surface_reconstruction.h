@@ -366,6 +366,13 @@ namespace CGAL {
 
         export_halfedge_mesh_json(mesh_, "before_face_filling.json");
 
+        // Write output.
+        if (!CGAL::IO::write_polygon_mesh("before_face_filling.obj", mesh_))
+        {
+          std::cerr << "Error: could not write output mesh!"
+                    << std::endl;
+        }
+
         CGAL::internal::Splat_surface_reconstruction_3::Triangulation<Kernel, TriangleMesh> triangulation(
           mesh_,
           grid_,
