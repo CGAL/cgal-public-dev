@@ -13,7 +13,9 @@
 #include <CGAL/Projection_traits_3.h>
 #include <CGAL/Kernel/global_functions_3.h>
 #include <CGAL/Polygon_2.h> 
+#include <CGAL/Polygon_mesh_processing/triangulate_hole.h>
 
+#include <iterator>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -48,12 +50,14 @@ public:
     const Grid& grid,
     const Surface_approximation* surface_approximation,
     const std::vector<std::vector<vertex_descriptor>>& mesh_vertices_per_cell,
-    const typename TriangleMesh:: template Property_map<vertex_descriptor,Vector_3>& normals_pm) 
+    const typename TriangleMesh:: template Property_map<vertex_descriptor,Vector_3>& normals_pm,
+    bool use_cgal_triangulation = true) 
     : mesh_(mesh)
     , grid_(grid)
     , surface_approximation_(surface_approximation)
     , mesh_vertices_per_cell_(mesh_vertices_per_cell)
-    , normals_pm_(normals_pm) {}
+    , normals_pm_(normals_pm)
+    , use_cgal_triangulation_(use_cgal_triangulation) {}
 
   ~Triangulation() {}
 
@@ -69,6 +73,7 @@ private:
   const Grid& grid_;
   const std::vector<std::vector<vertex_descriptor>>& mesh_vertices_per_cell_;
   const typename TriangleMesh:: template Property_map<vertex_descriptor,Vector_3>& normals_pm_;
+  const bool use_cgal_triangulation_;
 
   /**
    * @brief Converts closed `next()` cycles into polygonal faces.
@@ -129,7 +134,13 @@ private:
       // Ear clipping converts the polygon cycle into triangle faces while preserving
       // the existing halfedge connectivity.
       // TODO: should this have any reason to fail?
-      bool success = ear_clip_and_add_faces(cycle);
+      bool success;
+      if (use_cgal_triangulation_) {
+        CGAL::Polygon_mesh_processing::triangulate_hole(mesh_, start);
+        success = true;
+      } else {
+        success = ear_clip_and_add_faces(cycle);
+      }
 
       // Check that each halfedge in the cycle is now assigned to a non-null face
       if (success) {

@@ -160,11 +160,13 @@ namespace CGAL {
         const FT d,
         TriangleMesh& output_mesh,
         Initialization_method init_method = Initialization_method::DEFAULT,
-        FT feature_angle_minimum = FT(30.0))
+        FT feature_angle_minimum = FT(30.0),
+        bool use_cgal_triangulation = false)
       : mesh_(output_mesh),
         grid_(make_grid(points, d)),
         points_pm_(get(CGAL::vertex_point, mesh_)),
-        surface_approximation_(std::make_unique<Splat_surface_approximation>(points, normals, grid_)) {
+        surface_approximation_(std::make_unique<Splat_surface_approximation>(points, normals, grid_)),
+        use_cgal_triangulation_(use_cgal_triangulation) {
 
 
         // TODO add these writes back
@@ -215,11 +217,13 @@ namespace CGAL {
         const FT d,
         TriangleMesh& output_mesh,
         Initialization_method init_method = Initialization_method::DEFAULT,
-        FT feature_angle_minimum = FT(30.0))
+        FT feature_angle_minimum = FT(30.0),
+        bool use_cgal_triangulation = false)
       : mesh_(output_mesh),
         grid_(make_grid(input_mesh, d)),
         points_pm_(get(CGAL::vertex_point, mesh_)),
-        surface_approximation_(std::make_unique<Mesh_surface_approximation>(input_mesh, grid_)) 
+        surface_approximation_(std::make_unique<Mesh_surface_approximation>(input_mesh, grid_)),
+        use_cgal_triangulation_(use_cgal_triangulation)
       {
 
         bool created = false;
@@ -354,14 +358,22 @@ namespace CGAL {
           CGAL_assertion(CGAL::is_valid_halfedge_graph(mesh_, false));
         }
 
+        check_edge_lengths();
+
         //assert_valid_triangle_loops();
 
         CGAL_assertion(CGAL::is_valid_halfedge_graph(mesh_, false));
 
         export_halfedge_mesh_json(mesh_, "before_face_filling.json");
 
-        std::cout<<"Setting Faces..." << std::endl;
-        CGAL::internal::Splat_surface_reconstruction_3::Triangulation<Kernel, TriangleMesh> triangulation(mesh_, grid_, surface_approximation_.get(), mesh_vertices_per_cell_, normals_pm_);
+        CGAL::internal::Splat_surface_reconstruction_3::Triangulation<Kernel, TriangleMesh> triangulation(
+          mesh_,
+          grid_,
+          surface_approximation_.get(),
+          mesh_vertices_per_cell_,
+          normals_pm_,
+          use_cgal_triangulation_
+        );
         triangulation.triangulate();
 
         //assert_valid_triangle_faces();
@@ -372,6 +384,28 @@ namespace CGAL {
 
         std::cout << "Final mesh size: " << num_vertices(mesh_) << " vertices, " << num_edges(mesh_) << " edges, " << num_faces(mesh_) << " faces.\n";
         std::cout << "  Accepted: " << accepted << ", Rejected (near): " << rejected_near << ", Rejected (proj): " << rejected_proj << "\n";
+      }
+
+      // find the minimum edge length in the mesh
+      void check_edge_lengths() const {
+        // first find the shortest edge length
+        FT shortest_edge_length = std::numeric_limits<FT>::max();
+        halfedge_descriptor shortest_edge;
+
+        const FT min_length = grid_.get_box_size() - FT(1e-6);
+
+        for (const edge_descriptor e : edges(mesh_)) {
+          const FT edge_length = std::sqrt(CGAL::squared_distance(mesh_.point(source(e, mesh_)), mesh_.point(target(e, mesh_))));
+          if (edge_length < shortest_edge_length) {
+            shortest_edge_length = edge_length;
+            shortest_edge = halfedge(e, mesh_);
+          }
+        }
+
+        if (shortest_edge_length < min_length) {
+          std::cerr << "Edge " << shortest_edge << " with length " << shortest_edge_length << " is smaller than minimum allowed " << min_length << "\n";
+          export_halfedge_mesh_json(mesh_, "edge_too_short.json");
+        }
       }
 
     private:
@@ -2229,6 +2263,21 @@ namespace CGAL {
                     continue;
                   }
 
+                  // Their other edges must point the opposite way to the new edge we are considering
+                  const halfedge_descriptor h_v_other = opposite(halfedge(v, mesh_), mesh_);
+                  const halfedge_descriptor h_neighbor_v_other = opposite(halfedge(neighbor_v, mesh_), mesh_);
+                  const Point_3 p_v_other = mesh_.point(target(h_v_other, mesh_));
+                  const Point_3 p_neighbor_v_other = mesh_.point(target(h_neighbor_v_other, mesh_));
+
+                  const Vector_3 v_to_neighbor_v = p_neighbor_v - p_v;
+                  const Vector_3 neighbor_v_to_v = p_v - p_neighbor_v;
+
+                  const Vector_3 v_to_other = p_v_other - p_v;
+                  const Vector_3 neighbor_v_to_other = p_neighbor_v_other - p_neighbor_v;
+                  if (v_to_neighbor_v * v_to_other >= 0 || neighbor_v_to_v * neighbor_v_to_other >= 0) {
+                    continue;
+                  }
+
                   if (dist < closest_dist) {
                     // We must make sure that the projection check passes for both vertices
                     if (!projection_check(p_v, p_neighbor_v, surface_approximation_->box_normal(p_v)) ||
@@ -2290,13 +2339,13 @@ namespace CGAL {
 
           // Move the two vertices slightly towards each other to reduce the gap
           const FT factor = FT(0.33) * (dist - d) / dist;
+          const Point_3 midpoint = CGAL::midpoint(p_v, p_neighbor_v);
           mesh_.point(v) =
-              p_v + (CGAL::midpoint(p_v, p_neighbor_v) - p_v) * factor;
+              p_v + (midpoint - p_v) * factor;
 
           mesh_.point(neighbor_v) =
-              p_neighbor_v + (CGAL::midpoint(p_v, p_neighbor_v) - p_neighbor_v) * factor;
+              p_neighbor_v + (midpoint - p_neighbor_v) * factor;
         }
-
       }
 
 
@@ -2651,6 +2700,8 @@ namespace CGAL {
       Grid grid_;
       TriangleMesh& mesh_;
       std::unique_ptr<Surface_approximation> surface_approximation_;
+
+      bool use_cgal_triangulation_;
 
       typename TriangleMesh:: template Property_map<vertex_descriptor,Point_3> points_pm_;
       typename TriangleMesh:: template Property_map<vertex_descriptor,Vector_3> normals_pm_;

@@ -9,11 +9,17 @@
 #include <CGAL/Point_set_3.h>
 #include <CGAL/bounding_box.h>
 #include <CGAL/IO/polygon_mesh_io.h>
+#include <CGAL/AABB_tree.h>
+#include <CGAL/AABB_traits_3.h>
+#include <CGAL/AABB_face_graph_triangle_primitive.h>
+
+#include <CGAL/boost/graph/iterator.h>
 
 #include <vector>
 #include <fstream>
 #include <string>
 #include <filesystem>
+#include <iomanip>
 
 // Types
 
@@ -26,6 +32,203 @@ typedef Kernel::FT FT;
 typedef boost::graph_traits<Polyhedron>::vertex_descriptor vertex_descriptor;
 
 typedef CGAL::Splat_surface_reconstruction_3<std::vector<Point>, std::vector<Vector_3>, Polyhedron> Splat_surface_reconstruction;
+
+
+// analysis
+
+template <typename Point>
+void compute_output_quality(
+  const std::vector<Point>& points,
+  const CGAL::Surface_mesh<Point>& mesh,
+  std::string output_file)
+{
+  using Mesh = CGAL::Surface_mesh<Point>;
+  using Kernel = typename CGAL::Kernel_traits<Point>::Kernel;
+  using FT = typename Kernel::FT;
+
+  using Primitive = CGAL::AABB_face_graph_triangle_primitive<Mesh>;
+  using Traits = CGAL::AABB_traits_3<Kernel, Primitive>;
+  using Tree = CGAL::AABB_tree<Traits>;
+
+  Tree tree(faces(mesh).first, faces(mesh).second, mesh);
+  tree.accelerate_distance_queries();
+
+  // --------------------------------------------------
+  // Distance statistics
+  // --------------------------------------------------
+
+  std::vector<double> distances;
+  distances.reserve(points.size());
+
+  double d_max = 0.0;
+  double d_sum = 0.0;
+
+  for (const Point& p : points)
+  {
+    const double distance =
+      std::sqrt(CGAL::to_double(tree.squared_distance(p)));
+
+    distances.push_back(distance);
+    d_max = (std::max)(d_max, distance);
+    d_sum += distance;
+  }
+
+  const double d_avg = d_sum / points.size();
+
+  double d_rms = 0.0;
+  for (const double distance : distances)
+  {
+    const double diff = distance - d_avg;
+    d_rms += diff * diff;
+  }
+
+  d_rms = std::sqrt(d_rms / points.size());
+  d_rms = 100.0 / d_avg * d_rms;
+
+  // --------------------------------------------------
+  // Triangle quality statistics
+  // --------------------------------------------------
+
+  std::vector<double> qualities;
+  qualities.reserve(mesh.number_of_faces());
+
+  double quality_sum = 0.0;
+
+  for (const auto f : mesh.faces())
+  {
+    const auto h = halfedge(f, mesh);
+    const auto h1 = next(h, mesh);
+    const auto h2 = next(h1, mesh);
+
+    const Point& p0 = mesh.point(source(h, mesh));
+    const Point& p1 = mesh.point(target(h, mesh));
+    const Point& p2 = mesh.point(target(h1, mesh));
+
+    const double a = std::sqrt(CGAL::to_double(CGAL::squared_distance(p0, p1)));
+    const double b = std::sqrt(CGAL::to_double(CGAL::squared_distance(p1, p2)));
+    const double c = std::sqrt(CGAL::to_double(CGAL::squared_distance(p2, p0)));
+
+    const double s = (a + b + c) / 2.0;
+
+    const double area = std::sqrt(
+      (std::max)(0.0, s * (s - a) * (s - b) * (s - c)));
+
+    const double quality =
+      4.0 * std::sqrt(3.0) * area /
+      (a * a + b * b + c * c);
+
+    qualities.push_back(quality);
+    quality_sum += quality;
+  }
+
+  const double avg_quality = quality_sum / qualities.size();
+
+  double rms_quality = 0.0;
+  for (const double quality : qualities)
+  {
+    const double diff = quality - avg_quality;
+    rms_quality += diff * diff;
+  }
+
+  rms_quality = std::sqrt(rms_quality / qualities.size());
+  rms_quality = 100.0 / avg_quality * rms_quality;
+
+  // --------------------------------------------------
+  // Edge length statistics
+  // --------------------------------------------------
+
+  std::vector<double> edge_lengths;
+  edge_lengths.reserve(mesh.number_of_edges());
+
+  double edge_sum = 0.0;
+  double min_edge_length = (std::numeric_limits<double>::max)();
+
+  for (const auto e : mesh.edges())
+  {
+    const auto h = halfedge(e, mesh);
+
+    const Point& p0 = mesh.point(source(h, mesh));
+    const Point& p1 = mesh.point(target(h, mesh));
+
+    const double length =
+      std::sqrt(CGAL::to_double(CGAL::squared_distance(p0, p1)));
+
+    edge_lengths.push_back(length);
+    edge_sum += length;
+    min_edge_length = (std::min)(min_edge_length, length);
+  }
+
+  const double avg_edge_length = edge_sum / edge_lengths.size();
+
+  // Same definition as your Python implementation:
+  // RMS deviation from the minimum edge length.
+  double rms_edge_length_deviation = 0.0;
+
+  for (const double length : edge_lengths)
+  {
+    const double diff = length - min_edge_length;
+    rms_edge_length_deviation += diff * diff;
+  }
+
+  rms_edge_length_deviation =
+    std::sqrt(rms_edge_length_deviation / edge_lengths.size());
+
+  // --------------------------------------------------
+  // Write results
+  // --------------------------------------------------
+  std::cout << "Writing to: " << output_file << std::endl;
+
+  std::ofstream file(output_file);
+
+  if (!file.is_open()) {
+    throw std::runtime_error("Could not open output file: " + output_file);
+  }
+
+  file << std::setprecision(17); // Preserve double precision
+
+  file << "{\n";
+
+  file << "  \"distances\": [";
+  for (size_t i = 0; i < distances.size(); ++i) {
+    if (i > 0) file << ", ";
+    file << distances[i];
+  }
+  file << "],\n";
+
+  file << "  \"d_max\": " << d_max << ",\n";
+  file << "  \"d_avg\": " << d_avg << ",\n";
+  file << "  \"d_rms\": " << d_rms << ",\n";
+
+  file << "  \"qualities\": [";
+  for (size_t i = 0; i < qualities.size(); ++i) {
+    if (i > 0) file << ", ";
+    file << qualities[i];
+  }
+  file << "],\n";
+
+  file << "  \"avg_quality\": " << avg_quality << ",\n";
+  file << "  \"rms_quality\": " << rms_quality << ",\n";
+
+  file << "  \"edge_lengths\": [";
+  for (size_t i = 0; i < edge_lengths.size(); ++i) {
+    if (i > 0) file << ", ";
+    file << edge_lengths[i];
+  }
+  file << "],\n";
+
+  file << "  \"avg_edge_length\": " << avg_edge_length << ",\n";
+  file << "  \"min_edge_length\": " << min_edge_length << ",\n";
+  file << "  \"rms_edge_length_deviation\": " << rms_edge_length_deviation << "\n";
+
+  file << "}\n";
+}
+
+
+
+
+
+
+
 // ------------------------------------------------------------
 // Read points + normals from file
 // ------------------------------------------------------------
@@ -166,6 +369,11 @@ void compute_normals_if_missing(std::vector<Point>& points,
     CGAL::parameters::point_map(CGAL::make_random_access_property_map(points)).normal_map(CGAL::make_random_access_property_map(normals)));
 }
 
+bool affirms(const std::string& value)
+{
+  return value == "true" || value == "1" || value == "True" || value == "TRUE" || value == "Yes" || value == "yes";
+}
+
 int main(int argc, char* argv[])
 {
   std::string filename;
@@ -174,6 +382,8 @@ int main(int argc, char* argv[])
   double d = 0.05;
   double feature_angle_minimum = 30.0;
   bool compute_normals = false;
+  bool compute_qualities = false;
+  bool use_cgal_triangulation = false;
 
   using Reconstruction =
     CGAL::Splat_surface_reconstruction_3<
@@ -215,7 +425,10 @@ int main(int argc, char* argv[])
       feature_angle_minimum = std::stod(next_value());
 
     else if (arg == "--compute-normals")
-      compute_normals = (next_value() == "true");
+      compute_normals = affirms(next_value());
+
+    else if (arg == "--compute-qualities")
+      compute_qualities = affirms(next_value());
 
     else if (arg == "--init")
     {
@@ -232,6 +445,8 @@ int main(int argc, char* argv[])
         return EXIT_FAILURE;
       }
     }
+    else if (arg == "--use-cgal-triangulation")
+      use_cgal_triangulation = affirms(next_value());
     else
     {
       std::cerr << "Unknown argument: " << arg << std::endl;
@@ -251,6 +466,8 @@ int main(int argc, char* argv[])
       << " [--feature-angle <degrees>]"
       << " [--output <file>]"
       << " [--compute-normals <true|false>]"
+      << " [--compute-qualities <true|false>]"
+      << " [--use-cgal-triangulation <true|false>]"
       << std::endl;
     return EXIT_FAILURE;
   }
@@ -260,11 +477,11 @@ int main(int argc, char* argv[])
 
   Polyhedron output_mesh;
   double average_spacing = 0.0;
+  std::vector<Point> points;
 
   if (input_type == "point-cloud")
   {
     // Read point cloud.
-    std::vector<Point> points;
     std::vector<Vector_3> normals;
 
     const std::string extension =
@@ -322,7 +539,8 @@ int main(int argc, char* argv[])
       d,
       output_mesh,
       init_method,
-      FT(feature_angle_minimum)
+      FT(feature_angle_minimum),
+      use_cgal_triangulation
     );
 
     reconstruction.run();
@@ -342,7 +560,6 @@ int main(int argc, char* argv[])
     }
 
     // Collect input mesh vertices.
-    std::vector<Point> points;
     points.reserve(num_vertices(input_mesh));
 
     for (vertex_descriptor v : vertices(input_mesh))
@@ -375,7 +592,8 @@ int main(int argc, char* argv[])
       d,
       output_mesh,
       init_method,
-      FT(feature_angle_minimum)
+      FT(feature_angle_minimum),
+      use_cgal_triangulation
     );
 
     reconstruction.run();
@@ -387,6 +605,13 @@ int main(int argc, char* argv[])
     std::cerr << "Error: could not write output mesh!"
               << std::endl;
     return EXIT_FAILURE;
+  }
+
+  std::string output_file_without_extension = output_filename.substr(0, output_filename.find_last_of('.'));
+  std::string distances_file = output_file_without_extension + "_quality.json";
+
+  if (compute_qualities) {
+    compute_output_quality(points, output_mesh, distances_file);
   }
 
   std::cout << "Reconstructed mesh written to "
