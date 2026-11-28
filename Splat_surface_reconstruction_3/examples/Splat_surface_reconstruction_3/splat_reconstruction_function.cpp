@@ -371,7 +371,12 @@ void compute_normals_if_missing(std::vector<Point>& points,
 
 bool affirms(const std::string& value)
 {
-  return value == "true" || value == "1" || value == "True" || value == "TRUE" || value == "Yes" || value == "yes";
+  return value == "true"
+      || value == "1"
+      || value == "True"
+      || value == "TRUE"
+      || value == "Yes"
+      || value == "yes";
 }
 
 int main(int argc, char* argv[])
@@ -424,8 +429,11 @@ int main(int argc, char* argv[])
     else if (arg == "--feature-angle")
       feature_angle_minimum = std::stod(next_value());
 
-    else if (arg == "--compute-normals")
-      compute_normals = affirms(next_value());
+    else if (arg == "--compute-normals") {
+      std::string next_val = next_value();
+      compute_normals = affirms(next_val);
+      std::cout << "compute normals is " << next_val << " so " << compute_normals << std::endl;
+    }
 
     else if (arg == "--compute-qualities")
       compute_qualities = affirms(next_value());

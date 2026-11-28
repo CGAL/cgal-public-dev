@@ -367,11 +367,14 @@ namespace CGAL {
         export_halfedge_mesh_json(mesh_, "before_face_filling.json");
 
         // Write output.
-        if (!CGAL::IO::write_polygon_mesh("before_face_filling.obj", mesh_))
+        if (!CGAL::IO::write_polygon_mesh("before_face_filling.ply", mesh_))
         {
           std::cerr << "Error: could not write output mesh!"
                     << std::endl;
         }
+
+        bool are_vertices_ordered_correctly = are_all_vertex_connections_ordered_correctly();
+        CGAL_assertion(are_vertices_ordered_correctly);
 
         CGAL::internal::Splat_surface_reconstruction_3::Triangulation<Kernel, TriangleMesh> triangulation(
           mesh_,
@@ -382,6 +385,12 @@ namespace CGAL {
           use_cgal_triangulation_
         );
         triangulation.triangulate();
+
+        are_vertices_ordered_correctly = are_all_vertex_connections_ordered_correctly();
+        if (!are_vertices_ordered_correctly) {
+          std::cout << "SOME VERTICES ARE NOT ORDERED CORRECTLY IN FINAL MESH" << std::endl;
+        }
+        CGAL_assertion(are_vertices_ordered_correctly);
 
         //assert_valid_triangle_faces();
 
@@ -452,6 +461,19 @@ namespace CGAL {
                     FT(bbox.xmax()) + padding,
                     FT(bbox.ymax()) + padding,
                     FT(bbox.zmax()) + padding);
+      }
+
+      bool are_all_vertex_connections_ordered_correctly() const {
+        for (const vertex_descriptor v : vertices(mesh_)) {
+          const Vector_3 vertex_normal = surface_approximation_->box_normal(mesh_.point(v));
+          if (!CGAL::internal::Splat_surface_reconstruction_3::are_vertex_connections_ordered_correctly
+            <vertex_descriptor, halfedge_descriptor, Point_3, Vector_3, FT, Point_2, TriangleMesh>
+            (v, mesh_, vertex_normal)) {
+            std::cerr << "Vertex connections are not ordered correctly for vertex " << v << std::endl;
+            return false;
+          }
+        }
+        return true;
       }
 
       bool is_halfedge_inside(halfedge_descriptor h, vertex_descriptor v0, vertex_descriptor v1, vertex_descriptor v2) const {
@@ -2144,6 +2166,13 @@ namespace CGAL {
 
         export_halfedge_mesh_json(mesh_, "feature_vertices.json");
 
+        // Write output.
+        if (!CGAL::IO::write_polygon_mesh("feature_vertices.ply", mesh_))
+        {
+          std::cerr << "Error: could not write output mesh!"
+                    << std::endl;
+        }
+
         // insert all feature candidates from pairs of attached feature vertices
         for (const halfedge_descriptor& he : mesh_.halfedges()) {
           const vertex_descriptor& v = source(he, mesh_);
@@ -2365,6 +2394,8 @@ namespace CGAL {
         const FT sphere_radius = grid_.get_box_size();
         const Point_3& sphere_center = cand.position;
 
+        std::vector<std::pair<FeatureVertexCandidate, FT>> candidates_to_add;
+
         // Iterate over all neighbouring cells to check for feature segments
         int reach = 2;
         for (int dx = -reach; dx <= reach; ++dx) {
@@ -2390,8 +2421,27 @@ namespace CGAL {
 
                 for (const Point_3& intersection_point : intersection_points)
                 {
+                  FT alignment = FT(1.0);
+
+                  if (out_degree(parent_vertex_index, mesh_) == 1) {
+                    halfedge_descriptor ha = halfedge(parent_vertex_index, mesh_);
+                    if (target(ha, mesh_) == parent_vertex_index) {
+                      ha = opposite(ha, mesh_);
+                    }
+
+                    const Point_3 pa_point = points_pm_[parent_vertex_index];
+                    const Point_3 prev = points_pm_[target(ha, mesh_)];
+                    const Vector_3 prev_to_pa = 
+                      CGAL::internal::Splat_surface_reconstruction_3::normalize_vec<Vector_3, FT>(pa_point - prev);
+
+                    const Vector_3 parent_to_inter = 
+                      CGAL::internal::Splat_surface_reconstruction_3::normalize_vec<Vector_3, FT>(intersection_point - pa_point);
+                    
+                    alignment = CGAL::scalar_product(prev_to_pa, parent_to_inter);
+                  }
+
                   // We have found a new candidate
-                  feature_vertex_candidate_queue_.push_back(
+                  candidates_to_add.push_back(std::make_pair(
                     FeatureVertexCandidate{
                       intersection_point,
                       feature_segment.normal,
@@ -2399,11 +2449,37 @@ namespace CGAL {
                       true, // does have a parent vertex
                       feature_segment_index,
                       parent_vertex_index
-                    });
+                    },
+                    alignment
+                  ));
                 }
               }
             }
           }
+        }
+
+        // Sort based on the length of the feature segment associated with each candidate.
+        // std::sort(candidates_to_add.begin(), candidates_to_add.end(),
+        //           [&](const FeatureVertexCandidate& a, const FeatureVertexCandidate& b) {
+        //             const Feature_segment& fa = feature_segments_[a.feature_segment_index];
+        //             const Feature_segment& fb = feature_segments_[b.feature_segment_index];
+        //             return CGAL::squared_distance(fa.point_1, fa.point_2) > CGAL::squared_distance(fb.point_1, fb.point_2);
+        //           });
+
+        // Sort based on how aligned the candidate's normal is with the vector from the parent to the intersection point.
+        std::sort(candidates_to_add.begin(), candidates_to_add.end(),
+                  [&](const std::pair<FeatureVertexCandidate, FT>& a, const std::pair<FeatureVertexCandidate, FT>& b) {
+                    const FeatureVertexCandidate& a_candidate = a.first;
+                    const FeatureVertexCandidate& b_candidate = b.first;
+                    const FT& a_offset = a.second;
+                    const FT& b_offset = b.second;
+
+                    // Sort by highest alignment
+                    return a_offset > b_offset;
+                  });
+
+        for (const std::pair<FeatureVertexCandidate, FT>& cand_to_add : candidates_to_add) {
+          feature_vertex_candidate_queue_.push_back(cand_to_add.first);
         }
       }
 

@@ -223,7 +223,8 @@ private:
   std::vector<std::pair<double, std::size_t>> find_ear_candidates(
       const std::vector<halfedge_descriptor>& cycle,
       const std::vector<vertex_descriptor>& verts,
-      const std::vector<int>& idx)
+      const std::vector<int>& idx,
+      const std::vector<vertex_descriptor>& disallowed_ear_vertices)
   {
     // Verify inputs
     CGAL_assertion(cycle.size() >= 3);
@@ -251,6 +252,10 @@ private:
 
     for (std::size_t i = 0; i < idx.size(); ++i)
     {
+      // Skip disallowed ear vertices
+      if (std::find(disallowed_ear_vertices.begin(), disallowed_ear_vertices.end(), verts[idx[i]]) != disallowed_ear_vertices.end())
+        continue;
+
       // Candidate ear = (prev,current,next)
       const std::size_t i0 = idx[(i + idx.size() - 1) % idx.size()];
       const std::size_t i1 = idx[i];
@@ -298,8 +303,6 @@ private:
       const double ang = CGAL::approximate_angle(a3-b3, c3-b3);
       ear_candidates.emplace_back(ang, i); // Store candidate together with its interior angle.
     }
-
-    static int target_ear_count = 0;
 
     return ear_candidates;
   }
@@ -373,6 +376,12 @@ private:
       verts.push_back(source(h, mesh_));
     }
 
+    bool is_target=false;
+    for (vertex_descriptor v : verts) {
+      if (v.idx() == 92) {
+        is_target = true;
+      }
+    }
     // --------------------------------------------------------------------------
     // Extract the current polygon vertices.
     //
@@ -394,6 +403,8 @@ private:
 
     // Iteratively remove one ear until only one triangle remains.
 
+    std::vector<vertex_descriptor> disallowed_ear_vertices;
+
     while (cycle.size() > 3) {
       verts.clear();
 
@@ -412,7 +423,8 @@ private:
         = find_ear_candidates(
             cycle,
             verts,
-            idx
+            idx,
+            disallowed_ear_vertices
           );
 
       // There should always be at least one valid ear unless the polygon has 3 or fewer vertices.
@@ -426,7 +438,8 @@ private:
         }
         std::vector<std::size_t> ear_clip_stack = triangulate_cycle(verts);
         for (std::size_t v_idx : ear_clip_stack) {
-          bool success = commit_ear_step(cycle, v_idx);
+          bool is_disallowed_ear = false;
+          bool success = commit_ear_step(cycle, v_idx, is_disallowed_ear);
 
           // Decrement all indices greater than the removed ear vertex.
           for (std::size_t& i : ear_clip_stack) {
@@ -448,25 +461,30 @@ private:
 
       // Try ears from smallest angle to largest until one can be inserted topologically.
       std::sort(ear_candidates.begin(), ear_candidates.end());
-      bool ear_committed = false;
       for (const auto& [angle, best_pos] : ear_candidates) {
         // commit_ear_step will now always return true, so no need to check its return value.
         // std::cout << "Trying to commit ear at position " << best_pos << " with angle " << angle << std::endl;
         // std::cout << "That is vertex " << verts[best_pos].idx() << std::endl;
-        bool success = commit_ear_step(cycle, best_pos);
+        bool is_disallowed_ear = false;
+        bool success = commit_ear_step(cycle, best_pos, is_disallowed_ear);
+
+        if (is_disallowed_ear) {
+          disallowed_ear_vertices.push_back(verts[best_pos]);
+          break;
+        }
+
+        if (!success) {
+          return false;
+        }
+
         CGAL_assertion(success);
         break;
       }
-      ear_committed = true;
 
-      // This code really shouldn't be reached
-      if (!ear_committed) {
-        if (cycle.size() == 4) {
-          for (std::size_t i = 0; i < cycle.size(); ++i) {
-            commit_ear_step(cycle, i);
-          }
-        }
-        return true;
+      if (is_target) {
+        static int n = 0;
+        n ++;
+        export_halfedge_mesh_json(mesh_, "target_mesh_" + std::to_string(n) + ".json");
       }
     }
 
@@ -475,7 +493,8 @@ private:
     // Commit the last remaining triangle.
     if (cycle.size() == 3)
     {
-      bool success = commit_ear_step(cycle, 1);
+      bool is_disallowed_ear = false;
+      bool success = commit_ear_step(cycle, 1, is_disallowed_ear);
       CGAL_assertion(success);
     }
 
@@ -507,8 +526,9 @@ private:
    *
    * @return `true` if the ear was successfully committed.
   */
-  bool commit_ear_step(std::vector<halfedge_descriptor>& cycle,
-                        std::size_t ear_pos) {
+   bool commit_ear_step(std::vector<halfedge_descriptor>& cycle,
+                        std::size_t ear_pos,
+                        bool& is_disallowed_ear) {
     const auto null_h = boost::graph_traits<TriangleMesh>::null_halfedge();
     const auto null_f = boost::graph_traits<TriangleMesh>::null_face();
     const auto null_v = boost::graph_traits<TriangleMesh>::null_vertex();
@@ -579,8 +599,21 @@ private:
 
     // Create the diagonal a -> c. Its opposite halfedge c -> a is used to close
     // the new triangular face.
-    halfedge_descriptor h_ac = create_halfedge(a, c);
+
+    edge_descriptor e = add_edge(mesh_);
+    halfedge_descriptor h_ac = halfedge(e, mesh_);
     halfedge_descriptor h_ca = opposite(h_ac, mesh_);
+
+    // h_vavb : va -> vb
+    set_target(h_ac, c, mesh_);
+    set_target(h_ca, a, mesh_);
+
+    if (halfedge(a, mesh_) == boost::graph_traits<TriangleMesh>::null_halfedge()) {
+      set_halfedge(a, h_ca, mesh_);
+    }
+    if (halfedge(c, mesh_) == boost::graph_traits<TriangleMesh>::null_halfedge()) {
+      set_halfedge(c, h_ac, mesh_);
+    }
 
     // The two boundary halfedges of the ear must not already belong to faces.
     CGAL_assertion(face(h_ac, mesh_) == null_f && face(h_ca, mesh_) == null_f);
@@ -602,17 +635,23 @@ private:
       return false;
     }
 
-    if (face(h_ca, mesh_) == null_f) {
-      set_halfedge(f, h_ab, mesh_);
-
-      set_face(h_ab, f, mesh_);
-      set_face(h_bc, f, mesh_);
-      set_face(h_ca, f, mesh_);
-
-      set_next(h_ab, h_bc, mesh_);
-      set_next(h_bc, h_ca, mesh_);
-      set_next(h_ca, h_ab, mesh_);
+    if (face(h_ca, mesh_) != null_f) {
+      return false;
     }
+    
+    set_halfedge(f, h_ab, mesh_);
+
+    set_face(h_ab, f, mesh_);
+    set_face(h_bc, f, mesh_);
+    set_face(h_ca, f, mesh_);
+
+    halfedge_descriptor h_next_ab = next(h_ab, mesh_);
+    halfedge_descriptor h_next_bc = next(h_bc, mesh_);
+    halfedge_descriptor h_next_ca = next(h_ca, mesh_);
+
+    set_next(h_ab, h_bc, mesh_);
+    set_next(h_bc, h_ca, mesh_);
+    set_next(h_ca, h_ab, mesh_);
 
     // Rewire the remaining boundary:
     // ... -> a -> b -> c -> ...
@@ -624,6 +663,38 @@ private:
 
     set_next(h_before, h_ac, mesh_);
     set_next(h_ac, h_after, mesh_);
+
+
+    // Check that all vertices of the new triangle have their connections ordered correctly
+    std::vector<vertex_descriptor> triangle_vertices = {a, b, c};
+
+    for (const vertex_descriptor v : triangle_vertices) {
+      const Vector_3& normal = surface_approximation_->box_normal(mesh_.point(v));
+      if (!CGAL::internal::Splat_surface_reconstruction_3::are_vertex_connections_ordered_correctly
+        <vertex_descriptor, halfedge_descriptor, Point_3, Vector_3, FT, Point_2, TriangleMesh>
+        (v, mesh_, normal))
+      {
+        is_disallowed_ear = true;
+
+        // Undo all changes made to the mesh
+        set_face(h_ab, null_f, mesh_);
+        set_face(h_bc, null_f, mesh_);
+        set_face(h_ca, null_f, mesh_);
+
+        set_next(h_ab, h_next_ab, mesh_);
+        set_next(h_bc, h_next_bc, mesh_);
+
+        set_next(h_before, h_ab, mesh_);
+
+        // Remove edge AC
+        mesh_.remove_edge(edge(h_ac, mesh_));
+
+        // Remove the new face f
+        mesh_.remove_face(f);
+
+        return false;
+      }
+    }
 
     // Update the explicit cycle representation so that the removed ear vertex
     // is no longer part of the polygon being triangulated.
@@ -848,46 +919,6 @@ private:
     return !CGAL::internal::Splat_surface_reconstruction_3::triangles_conflict<Kernel>(
       a, b, c, d, e, f
     );
-  }
-
-
-
-
-
-
-  /**
-   * @brief Creates an oriented halfedge between two vertices.
-   *
-   * The new edge is initialized with the requested orientation `va -> vb`.
-   * The opposite halfedge is initialized with orientation `vb -> va`.
-   *
-   * Vertex halfedge pointers are initialized when the corresponding vertex does
-   * not already have a halfedge.
-   *
-   * @param va Source vertex.
-   * @param vb Target vertex.
-   *
-   * @return The halfedge oriented from `va` to `vb`.
-  */
-  halfedge_descriptor create_halfedge(vertex_descriptor va,
-                                      vertex_descriptor vb)
-  {
-    edge_descriptor e = add_edge(mesh_);
-    halfedge_descriptor h_vavb = halfedge(e, mesh_);
-    halfedge_descriptor h_vbva = opposite(h_vavb, mesh_);
-
-    // h_vavb : va -> vb
-    set_target(h_vavb, vb, mesh_);
-    set_target(h_vbva, va, mesh_);
-
-    if (halfedge(va, mesh_) == boost::graph_traits<TriangleMesh>::null_halfedge()) {
-      set_halfedge(va, h_vbva, mesh_);
-    }
-    if (halfedge(vb, mesh_) == boost::graph_traits<TriangleMesh>::null_halfedge()) {
-      set_halfedge(vb, h_vavb, mesh_);
-    }
-
-    return h_vavb;
   }
 
 

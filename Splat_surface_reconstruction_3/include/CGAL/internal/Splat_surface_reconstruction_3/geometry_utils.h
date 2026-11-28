@@ -836,6 +836,55 @@ Point_2 project(const Point_3& p, const Point_3& origin, const Vector_3& u, cons
 }
 
 
+template <typename vertex_descriptor, typename halfedge_descriptor, typename Point_3, typename Vector_3, typename FT, typename Point_2, typename TriangleMesh>
+bool are_vertex_connections_ordered_correctly(vertex_descriptor v, const TriangleMesh& mesh_, const Vector_3& vertex_normal) {
+  // first find all halfedges around the vertex
+  std::vector<halfedge_descriptor> halfedges_around_v;
+  for (halfedge_descriptor h : halfedges_around_target(v, mesh_)) {
+    halfedges_around_v.push_back(h);
+  }
+  
+  // When projected onto a plane orthogonal to the vertex normal, 
+  const Point_3 projection_origin = mesh_.point(v);
+  auto local_frame = CGAL::internal::Splat_surface_reconstruction_3::compute_local_tangent_frame<Point_3, Vector_3, FT>(vertex_normal);
+  const Vector_3 frame_u = local_frame[0];
+  const Vector_3 frame_v = local_frame[1];
+
+  // we can order the halfedges clockwise around the vertex.
+  std::vector<std::pair<FT, halfedge_descriptor>> halfedges_with_angles;
+
+  for (const halfedge_descriptor h : halfedges_around_v) {
+    const auto other_v = source(h, mesh_); // other vertex
+    const auto h_target = target(h, mesh_);
+    CGAL_assertion(h_target == v);
+
+    const Point_2 projected_edge = 
+      CGAL::internal::Splat_surface_reconstruction_3::project<Point_3, Vector_3, Point_2>
+      (mesh_.point(other_v), projection_origin, frame_u, frame_v);
+
+    const FT angle = std::atan2(projected_edge.y(), projected_edge.x());
+    halfedges_with_angles.emplace_back(angle, h);
+  }
+
+  // Sort the halfedges by their angles (clockwise around the vertex, so larger angles come first)
+  std::sort(halfedges_with_angles.begin(), halfedges_with_angles.end(),
+            [](const std::pair<FT, halfedge_descriptor>& a, const std::pair<FT, halfedge_descriptor>& b) {
+              return a.first > b.first;
+            });
+
+  // Check if the halfedges are ordered correctly
+  for (size_t i = 0; i < halfedges_with_angles.size(); ++i) {
+    const halfedge_descriptor h_curr = halfedges_with_angles[i].second;
+    // Next halfedge in clockwise order around the vertex (but the opposite since it should go out of the vertex)
+    const halfedge_descriptor h_next = opposite(halfedges_with_angles[(i + 1) % halfedges_with_angles.size()].second, mesh_);
+    if (next(h_curr, mesh_) != h_next) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 } // namespace Splat_surface_reconstruction_3
 } // namespace internal
 } // namespace CGAL
