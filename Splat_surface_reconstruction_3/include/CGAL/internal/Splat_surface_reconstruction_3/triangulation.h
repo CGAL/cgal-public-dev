@@ -220,6 +220,15 @@ private:
     }
   }
 
+  /**
+   * @brief Finds candidate ears for ear clipping in a polygon cycle.
+   *
+   * @param cycle The halfedge cycle representing the polygon boundary.
+   * @param verts The vertices corresponding to the halfedges in the cycle.
+   * @param idx The indices of the vertices to consider for ear clipping.
+   * @param disallowed_ear_vertices Vertices that should not be considered as ears.
+   * @return A vector of pairs, each containing the "ear score" and the index of the ear vertex.
+   */
   std::vector<std::pair<double, std::size_t>> find_ear_candidates(
       const std::vector<halfedge_descriptor>& cycle,
       const std::vector<vertex_descriptor>& verts,
@@ -307,6 +316,17 @@ private:
     return ear_candidates;
   }
 
+  /**
+   * @brief Computes the interior angle at vertex b of a triangle defined by points a, b, and c.
+   *
+   * The angle is computed after projecting the triangle onto the plane defined by the reference normal.
+   *
+   * @param a The first vertex of the triangle.
+   * @param b The second vertex of the triangle (where the angle is measured).
+   * @param c The third vertex of the triangle.
+   * @param reference_normal The normal vector defining the projection plane.
+   * @return The interior angle at vertex b in radians.
+   */
   double compute_triangle_angle(const Point_3& a, const Point_3& b, const Point_3& c, const Vector_3& reference_normal) const {
     // First project the points onto the plane defined by the reference normal.
     const Vector_3 n = reference_normal;
@@ -319,33 +339,6 @@ private:
     // Compute the interior angle at vertex b in the projected 2D triangle.
     const double angle = CGAL::internal::Splat_surface_reconstruction_3::triangle_angle<Point_2>(pa, pb, pc);
     return angle;
-  }
-
-
-  bool contains_subcycle(const std::vector<vertex_descriptor>& cycle)
-  {
-    std::vector<vertex_descriptor> path;
-    path.reserve(cycle.size());
-
-    for (const auto& v : cycle)
-    {
-      if (path.size() >= 2 && path[path.size() - 2] == v)
-      {
-        path.pop_back();
-      }
-      else if (std::find(path.begin(), path.end(), v) != path.end())
-      {
-        return true;
-      }
-      else
-      {
-        path.push_back(v);
-      }
-    }
-
-    // The input itself is a cycle, so the first and last vertices
-    // being equal is not a subcycle.
-    return false;
   }
 
   /**
@@ -370,36 +363,13 @@ private:
       return CGAL::orientation(a, b, c);
     };
 
+    std::vector<halfedge_descriptor> original_cycle = cycle;
+
     std::vector<vertex_descriptor> verts;
     verts.reserve(cycle.size());
     for (halfedge_descriptor h : cycle) {
       verts.push_back(source(h, mesh_));
     }
-
-    bool is_target=false;
-    for (vertex_descriptor v : verts) {
-      if (v.idx() == 92) {
-        is_target = true;
-      }
-    }
-    // --------------------------------------------------------------------------
-    // Extract the current polygon vertices.
-    //
-    // A polygon cycle must contain each vertex only once. Repeated vertices mean
-    // that the halfedge walk is actually a pinched/multi-cycle boundary and cannot
-    // be safely triangulated as a simple polygon.
-    // --------------------------------------------------------------------------
-    // TODO fix this check
-    // if (contains_subcycle(verts)) {
-    //   std::cerr << "Warning: Ear clipping failed: cycle contains repeated vertices. Can result in holes.\n";
-    //   for (halfedge_descriptor h : cycle) {
-    //     vertex_descriptor v = source(h, mesh_);
-    //     std::cerr << "  Vertex " << v << " at " << get(points_pm_, v) << "\n";
-    //     std::cerr << "  Halfedge " << h << "\n";
-    //   }
-    //   export_halfedge_mesh_json(mesh_, "ear_clipping_failed.json");
-    // }
-    // CGAL_assertion(!contains_subcycle(verts));
 
     // Iteratively remove one ear until only one triangle remains.
 
@@ -439,7 +409,7 @@ private:
         std::vector<std::size_t> ear_clip_stack = triangulate_cycle(verts);
         for (std::size_t v_idx : ear_clip_stack) {
           bool is_disallowed_ear = false;
-          bool success = commit_ear_step(cycle, v_idx, is_disallowed_ear);
+          bool success = commit_ear_step(cycle, v_idx, is_disallowed_ear, false);
 
           // Decrement all indices greater than the removed ear vertex.
           for (std::size_t& i : ear_clip_stack) {
@@ -466,7 +436,7 @@ private:
         // std::cout << "Trying to commit ear at position " << best_pos << " with angle " << angle << std::endl;
         // std::cout << "That is vertex " << verts[best_pos].idx() << std::endl;
         bool is_disallowed_ear = false;
-        bool success = commit_ear_step(cycle, best_pos, is_disallowed_ear);
+        bool success = commit_ear_step(cycle, best_pos, is_disallowed_ear, true);
 
         if (is_disallowed_ear) {
           disallowed_ear_vertices.push_back(verts[best_pos]);
@@ -480,12 +450,6 @@ private:
         CGAL_assertion(success);
         break;
       }
-
-      if (is_target) {
-        static int n = 0;
-        n ++;
-        export_halfedge_mesh_json(mesh_, "target_mesh_" + std::to_string(n) + ".json");
-      }
     }
 
     CGAL_assertion(cycle.size() == 3);
@@ -494,11 +458,21 @@ private:
     if (cycle.size() == 3)
     {
       bool is_disallowed_ear = false;
-      bool success = commit_ear_step(cycle, 1, is_disallowed_ear);
+      bool success = commit_ear_step(cycle, 1, is_disallowed_ear, false);
       CGAL_assertion(success);
     }
 
     CGAL_assertion(cycle.empty());
+
+    const auto null_f = boost::graph_traits<TriangleMesh>::null_face();
+
+    // All original cycle vertices should now be part of faces in the mesh.
+    for (halfedge_descriptor h : original_cycle) {
+      if (face(h, mesh_) == null_f) {
+        std::cerr << "Halfedge " << h << " is not part of any face.\n";
+      }
+      CGAL_assertion(face(h, mesh_) != null_f);
+    }
 
     return true;
   }
@@ -523,12 +497,16 @@ private:
    *
    * @param cycle Current polygon halfedge cycle.
    * @param ear_pos Position of the ear vertex in `cycle`.
+   * @param is_disallowed_ear Output flag indicating if the ear is disallowed.
+   * @param perform_projection_check Flag indicating whether to perform the projection check.
    *
    * @return `true` if the ear was successfully committed.
   */
-   bool commit_ear_step(std::vector<halfedge_descriptor>& cycle,
+  bool commit_ear_step(std::vector<halfedge_descriptor>& cycle,
                         std::size_t ear_pos,
-                        bool& is_disallowed_ear) {
+                        bool& is_disallowed_ear,
+                        bool perform_projection_check)
+  {
     const auto null_h = boost::graph_traits<TriangleMesh>::null_halfedge();
     const auto null_f = boost::graph_traits<TriangleMesh>::null_face();
     const auto null_v = boost::graph_traits<TriangleMesh>::null_vertex();
@@ -619,11 +597,9 @@ private:
     CGAL_assertion(face(h_ac, mesh_) == null_f && face(h_ca, mesh_) == null_f);
     CGAL_assertion(face(h_ab, mesh_) == null_f && face(h_bc, mesh_) == null_f);
     if (face(h_ac, mesh_) != null_f && face(h_ca, mesh_) != null_f) {
-      std::cout << "both new halfedges already belong to a face" << std::endl;
       return false;
     }
     if (face(h_ab, mesh_) != null_f || face(h_bc, mesh_) != null_f) {
-      std::cout << "one of the boundary halfedges already belongs to a face" << std::endl;
       return false;
     }
     
@@ -664,35 +640,36 @@ private:
     set_next(h_before, h_ac, mesh_);
     set_next(h_ac, h_after, mesh_);
 
+    if (perform_projection_check) {
+      // Check that all vertices of the new triangle have their connections ordered correctly
+      std::vector<vertex_descriptor> triangle_vertices = {a, b, c};
 
-    // Check that all vertices of the new triangle have their connections ordered correctly
-    std::vector<vertex_descriptor> triangle_vertices = {a, b, c};
+      for (const vertex_descriptor v : triangle_vertices) {
+        const Vector_3& normal = surface_approximation_->box_normal(mesh_.point(v));
+        if (!CGAL::internal::Splat_surface_reconstruction_3::are_vertex_connections_ordered_correctly
+          <vertex_descriptor, halfedge_descriptor, Point_3, Vector_3, FT, Point_2, TriangleMesh>
+          (v, mesh_, normal))
+        {
+          is_disallowed_ear = true;
 
-    for (const vertex_descriptor v : triangle_vertices) {
-      const Vector_3& normal = surface_approximation_->box_normal(mesh_.point(v));
-      if (!CGAL::internal::Splat_surface_reconstruction_3::are_vertex_connections_ordered_correctly
-        <vertex_descriptor, halfedge_descriptor, Point_3, Vector_3, FT, Point_2, TriangleMesh>
-        (v, mesh_, normal))
-      {
-        is_disallowed_ear = true;
+          // Undo all changes made to the mesh
+          set_face(h_ab, null_f, mesh_);
+          set_face(h_bc, null_f, mesh_);
+          set_face(h_ca, null_f, mesh_);
 
-        // Undo all changes made to the mesh
-        set_face(h_ab, null_f, mesh_);
-        set_face(h_bc, null_f, mesh_);
-        set_face(h_ca, null_f, mesh_);
+          set_next(h_ab, h_next_ab, mesh_);
+          set_next(h_bc, h_next_bc, mesh_);
 
-        set_next(h_ab, h_next_ab, mesh_);
-        set_next(h_bc, h_next_bc, mesh_);
+          set_next(h_before, h_ab, mesh_);
 
-        set_next(h_before, h_ab, mesh_);
+          // Remove edge AC
+          mesh_.remove_edge(edge(h_ac, mesh_));
 
-        // Remove edge AC
-        mesh_.remove_edge(edge(h_ac, mesh_));
+          // Remove the new face f
+          mesh_.remove_face(f);
 
-        // Remove the new face f
-        mesh_.remove_face(f);
-
-        return false;
+          return false;
+        }
       }
     }
 
@@ -727,12 +704,13 @@ private:
     return true;
   }
 
+  /**
+   * @brief Computes a triangulation for the given cycle of vertices.
+   * 
+   * @param cycle The cycle of vertices to be triangulated.
+   * @return A vector of indices representing the clipped vertices in the order they should be clipped.
+   */
   std::vector<std::size_t> triangulate_cycle(const std::vector<vertex_descriptor>& cycle) {
-
-    std::cout << "Triangulating cycle of size " << cycle.size() << std::endl;
-    for (std::size_t i = 0; i < cycle.size(); ++i) {
-      std::cout << "  cycle[" << i << "] = " << cycle[i] << std::endl;
-    }
 
     std::vector<std::size_t> clipped_vertices;
     std::vector<bool> is_cycle_vertex_clipped(cycle.size(), false);
@@ -740,11 +718,6 @@ private:
     bool ok = triangulate_cycle(cycle, is_cycle_vertex_clipped, num_ears_remaining, clipped_vertices);
 
     std::cout << "Triangulation result: " << (ok ? "success" : "failure") << std::endl;
-    std::cout << "Clipped vertices stack: ";
-    for (std::size_t i = 0; i < clipped_vertices.size(); ++i) {
-      std::cout << clipped_vertices[i] << " ";
-    }
-    std::cout << std::endl;
 
     if (!ok) {
       std::cout << "Triangulation failed." << std::endl;
@@ -802,7 +775,13 @@ private:
     return false;
   }
 
-
+  /**
+   * @brief Checks if the triangulation formed by the clipped vertices stack is geometrically valid.
+   * 
+   * @param cycle The cycle of vertices being triangulated.
+   * @param clipped_vertices_stack The stack of clipped vertices in the order they were clipped.
+   * @return true if the triangulation is geometrically valid, false otherwise.
+   */
   bool is_triangulation_geometrically_valid(
     const std::vector<vertex_descriptor>& cycle,
     const std::vector<std::size_t>& clipped_vertices_stack)
@@ -835,6 +814,14 @@ private:
     return true;
   }
 
+  /**
+   * @brief Checks if the triangle formed by the given vertices is geometrically valid.
+   * 
+   * @param v1 The first vertex of the triangle.
+   * @param v2 The second vertex of the triangle.
+   * @param v3 The third vertex of the triangle.
+   * @return true if the triangle is geometrically valid, false otherwise.
+   */
   bool is_triangle_geometrically_valid(
     const vertex_descriptor v1,
     const vertex_descriptor v2,
@@ -908,6 +895,17 @@ private:
     return true;
   }
   
+  /**
+   * @brief Checks if two triangles are geometrically compatible.
+   * 
+   * @param a The first vertex of the first triangle.
+   * @param b The second vertex of the first triangle.
+   * @param c The third vertex of the first triangle.
+   * @param d The first vertex of the second triangle.
+   * @param e The second vertex of the second triangle.
+   * @param f The third vertex of the second triangle.
+   * @return true if the triangles are compatible, false otherwise.
+   */
   bool are_triangles_compatible(
     const Point_3& a,
     const Point_3& b,

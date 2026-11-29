@@ -214,6 +214,13 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
     }
 
 
+    /**
+     * @brief Finds feature segments based on splat intersections.
+     *
+     * @param minimum_angle The minimum angle threshold for considering a feature.
+     *
+     * @return A vector of feature segments.
+     */
     std::vector<Feature_segment> find_feature_segments(FT minimum_angle) override {
       std::vector<Feature_segment> feature_segments;
 
@@ -247,6 +254,13 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
     }
 
 
+    /**
+     * @brief Finds initial feature vertex candidates based on triple splat intersections.
+     *
+     * @param minimum_angle The minimum angle threshold for considering a feature.
+     *
+     * @return A vector of pairs, each containing a candidate point and its associated normal.
+     */
     std::vector<std::pair<Point_3, Vector_3>> find_initial_feature_vertex_candidates(FT minimum_angle) override {
       std::vector<std::pair<Point_3, Vector_3>> initial_candidates;
 
@@ -435,6 +449,12 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
       return block_normals_;
     }
 
+    /**
+     * @brief Verifies that all block normals are valid.
+     *
+     * Each point normal in a block must align with the block normal (positive dot product).
+     * If a misalignment is found, an error message is printed and an assertion is triggered.
+     */
     void verify_valid_block_normals() const {
       for (std::size_t idx = 0; idx < block_normals_.size(); ++idx) {
         // All point normals in a block must align with it (positive dot product with the block normal)

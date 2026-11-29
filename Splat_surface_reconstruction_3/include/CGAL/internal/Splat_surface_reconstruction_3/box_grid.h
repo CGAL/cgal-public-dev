@@ -174,6 +174,12 @@ class Box_grid {
             static_cast<std::size_t>(iz) < nz_;
     }
 
+    /**
+     * @brief Checks if a point lies inside the grid.
+     *
+     * @param p The point to check.
+     * @return `true` if the point is inside the grid, `false` otherwise.
+     */
     bool is_point_inside_grid(const Point_3& p) const {
       int ix, iy, iz;
       return to_grid_coordinates(p, ix, iy, iz);
@@ -206,6 +212,12 @@ class Box_grid {
 
     /**
     * @brief Returns the center of a cell.
+    *
+    * @param ix The x-coordinate of the cell in the grid.
+    * @param iy The y-coordinate of the cell in the grid.
+    * @param iz The z-coordinate of the cell in the grid.
+    *
+    * @return The center point of the specified cell.
     */
     Point_3 cell_center(int ix, int iy, int iz) const {
       const FT x = min_x_ + (FT(ix) + FT(0.5)) * box_size_;
@@ -214,6 +226,15 @@ class Box_grid {
       return Point_3(x, y, z);
     }
 
+    /**
+     * @brief Returns the minimum corner of a cell's bounding box.
+     *
+     * @param ix The x-coordinate of the cell in the grid.
+     * @param iy The y-coordinate of the cell in the grid.
+     * @param iz The z-coordinate of the cell in the grid.
+     *
+     * @return The minimum corner point of the specified cell.
+     */
     Point_3 cell_min_corner(int ix, int iy, int iz) const {
       const FT x = min_x_ + FT(ix) * box_size_;
       const FT y = min_y_ + FT(iy) * box_size_;
@@ -221,6 +242,15 @@ class Box_grid {
       return Point_3(x, y, z);
     }
 
+    /**
+     * @brief Returns the maximum corner of a cell's bounding box.
+     *
+     * @param ix The x-coordinate of the cell in the grid.
+     * @param iy The y-coordinate of the cell in the grid.
+     * @param iz The z-coordinate of the cell in the grid.
+     *
+     * @return The maximum corner point of the specified cell.
+     */
     Point_3 cell_max_corner(int ix, int iy, int iz) const {
       const FT x = min_x_ + FT(ix + 1) * box_size_;
       const FT y = min_y_ + FT(iy + 1) * box_size_;

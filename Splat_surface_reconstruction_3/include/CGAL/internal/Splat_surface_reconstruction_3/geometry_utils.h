@@ -729,7 +729,20 @@ bool triple_plane_intersection(
 }
 
 
-
+/**
+ * @brief Checks if two triangles intersect in 3D space.
+ * 
+ * @tparam Point_3 The type of the 3D point.
+ * @tparam Triangle_3 The type of the 3D triangle.
+ * @tparam Segment_3 The type of the 3D segment.
+ * @param a The first vertex of the first triangle.
+ * @param b The second vertex of the first triangle.
+ * @param c The third vertex of the first triangle.
+ * @param d The first vertex of the second triangle.
+ * @param e The second vertex of the second triangle.
+ * @param f The third vertex of the second triangle.
+ * @return true if the triangles intersect, false otherwise.
+ */
 template <typename Point_3, typename Triangle_3, typename Segment_3>
 bool do_triangles_intersect(
   const Point_3& a, const Point_3& b, const Point_3& c,
@@ -784,6 +797,18 @@ bool do_triangles_intersect(
   return true;
 }
 
+/**
+ * @brief Checks if two triangles conflict with each other based on shared vertices and coplanarity.
+ * 
+ * @tparam K The kernel type.
+ * @param a The first vertex of the first triangle.
+ * @param b The second vertex of the first triangle.
+ * @param c The third vertex of the first triangle.
+ * @param d The first vertex of the second triangle.
+ * @param e The second vertex of the second triangle.
+ * @param f The third vertex of the second triangle.
+ * @return true if the triangles conflict, false otherwise.
+ */
 template <class K>
 bool triangles_conflict(const typename K::Point_3& a, const typename K::Point_3& b, const typename K::Point_3& c,
                         const typename K::Point_3& d, const typename K::Point_3& e, const typename K::Point_3& f)
@@ -818,24 +843,63 @@ bool triangles_conflict(const typename K::Point_3& a, const typename K::Point_3&
   return CGAL::coplanar_orientation(v,w,x,y) == CGAL::POSITIVE; // same side => overlapping fold-over
 }
 
+/**
+ * @brief Checks if two 3D points are approximately equal within a given tolerance.
+ * 
+ * @param p1 The first 3D point.
+ * @param p2 The second 3D point.
+ * @param epsilon The tolerance for comparison.
+ * @return true if the points are approximately equal, false otherwise.
+ */
 template <typename Point>
 bool approximately_equal(const Point& p1, const Point& p2, const double epsilon = 1e-6) {
   return CGAL::squared_distance(p1, p2) < epsilon * epsilon;
 }
 
+/**
+ * @brief Checks if two vectors are approximately equal within a given tolerance.
+ * 
+ * @param v1 The first vector.
+ * @param v2 The second vector.
+ * @param epsilon The tolerance for comparison.
+ * @return true if the vectors are approximately equal, false otherwise.
+ */
 template <typename Vector>
 bool approximately_equal_vector(const Vector& v1, const Vector& v2, const double epsilon = 1e-6) {
   return (v1 - v2).squared_length() <= epsilon * epsilon;
 }
 
 
+/**
+ * @brief Projects a 3D point onto a 2D plane defined by an origin and two basis vectors.
+ * 
+ * @param p The 3D point to project.
+ * @param origin The origin of the projection plane.
+ * @param u The first basis vector of the projection plane.
+ * @param v The second basis vector of the projection plane.
+ * @return The projected 2D point.
+ */
 template <typename Point_3, typename Vector_3, typename Point_2>
 Point_2 project(const Point_3& p, const Point_3& origin, const Vector_3& u, const Vector_3& v) {
   return Point_2(CGAL::to_double((p - origin) * u),
                   CGAL::to_double((p - origin) * v));
 }
 
-
+/**
+ * @brief Checks if the halfedges around a vertex are ordered correctly in a clockwise manner when projected onto a plane orthogonal to the vertex normal.
+ * 
+ * @tparam vertex_descriptor The type of the vertex descriptor.
+ * @tparam halfedge_descriptor The type of the halfedge descriptor.
+ * @tparam Point_3 The type of the 3D point.
+ * @tparam Vector_3 The type of the 3D vector.
+ * @tparam FT The type of the floating-point number.
+ * @tparam Point_2 The type of the 2D point.
+ * @tparam TriangleMesh The type of the triangle mesh.
+ * @param v The vertex to check.
+ * @param mesh_ The triangle mesh containing the vertex.
+ * @param vertex_normal The normal vector at the vertex.
+ * @return true if the halfedges are ordered correctly, false otherwise.
+ */
 template <typename vertex_descriptor, typename halfedge_descriptor, typename Point_3, typename Vector_3, typename FT, typename Point_2, typename TriangleMesh>
 bool are_vertex_connections_ordered_correctly(vertex_descriptor v, const TriangleMesh& mesh_, const Vector_3& vertex_normal) {
   // first find all halfedges around the vertex

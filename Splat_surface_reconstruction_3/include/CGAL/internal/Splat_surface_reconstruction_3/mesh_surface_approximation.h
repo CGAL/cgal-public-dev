@@ -181,7 +181,15 @@ class Mesh_surface_approximation : public Surface_approximation<Kernel_> {
     }
 
 
-
+    /**
+     * @brief Finds the intersection points between a circle and the triangles in the grid.
+     *
+     * @param circle_center The center of the circle.
+     * @param circle_normal The normal vector of the circle's plane.
+     * @param circle_radius The radius of the circle.
+     *
+     * @return A vector of pairs, each containing an intersection point and the corresponding triangle normal.
+     */
     std::vector<std::pair<Point_3, Vector_3>> intersect_circle(const Point_3& circle_center, const Vector_3& circle_normal, const FT circle_radius) const override{
       std::vector<std::pair<Point_3, Vector_3>> result;
 
