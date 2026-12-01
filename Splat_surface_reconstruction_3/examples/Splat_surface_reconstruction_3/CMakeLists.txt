@@ -13,7 +13,9 @@ include(CGAL_Eigen3_support)
 
 if(TARGET CGAL::Eigen3_support)
   # Executables that require Eigen 3
-  create_single_source_cgal_program("splat_reconstruction_function.cpp")
+  create_single_source_cgal_program(
+    "splat_reconstruction_function.cpp"
+    "splat_reconstruction_methods.cpp")
   target_link_libraries(splat_reconstruction_function PRIVATE CGAL::Eigen3_support)
 else()
   message("NOTICE: The examples require Eigen 3.1 (or greater) will not be compiled.")

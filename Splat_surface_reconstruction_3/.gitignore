@@ -4,5 +4,7 @@ build_debug/
 build_test/
 build_prof/
 /build_prof/
+/build_**
 research/analysis/batch_test_point_clouds/
 research/data/
+research/pcm_cpp/build/

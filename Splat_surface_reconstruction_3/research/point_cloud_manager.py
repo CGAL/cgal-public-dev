@@ -1,8 +1,13 @@
+from __future__ import annotations
+
 import meshio
 import pyvista as pv
 import vtk
 import numpy as np
 import os
+from pathlib import Path
+import subprocess
+import tempfile
 
 mesh_source_paths = [
     "../../../Data/data/meshes/",
@@ -77,31 +82,41 @@ def point_cloud_exists(mesh_name, sample_d):
     path = get_point_cloud_path(mesh_name, sample_d)
     return os.path.exists(path)
 
-def poisson_sample_surface(mesh, d: float, seed=42):
+def poisson_sample_surface(
+    mesh,
+    d: float,
+    seed: (
+        int | np.integer | list[int] | tuple[int, ...] | np.ndarray
+        | np.random.SeedSequence | np.random.BitGenerator | np.random.Generator
+        | np.random.RandomState | None
+    ) = 42,
+):
     """
     Approximately Poisson-disk sample a triangle mesh surface.
 
-    Samples lie on triangle faces, with minimum spacing approximately d.
-    Returns sampled points and interpolated vertex normals.
+    d is relative to the largest extent of the original mesh. Returns points
+    and their oriented face normals as NumPy arrays. Build pcm_cpp first as
+    described in pcm_cpp/README.md. A given seed is reproducible, but does not
+    produce the same samples as the former NumPy implementation.
     """
-    if d <= 0:
-        raise ValueError("d must be positive")
+    if not np.isfinite(d) or d <= 0:
+        raise ValueError("d must be positive and finite")
 
-    mesh_min_x = np.min(np.asarray(mesh.points)[:, 0])
-    mesh_min_y = np.min(np.asarray(mesh.points)[:, 1])
-    mesh_min_z = np.min(np.asarray(mesh.points)[:, 2])
+    cpp_seed = int(np.random.default_rng(seed).integers(0, 2**64, dtype=np.uint64))
 
-    mesh_max_x = np.max(np.asarray(mesh.points)[:, 0])
-    mesh_max_y = np.max(np.asarray(mesh.points)[:, 1])
-    mesh_max_z = np.max(np.asarray(mesh.points)[:, 2])
+    original_points = np.asarray(mesh.points)
+    if len(original_points) == 0 or not np.all(np.isfinite(original_points)):
+        raise ValueError("Mesh must contain finite points")
+    max_diff = float(np.max(np.ptp(original_points, axis=0)))
+    if not np.isfinite(max_diff) or max_diff <= 0:
+        raise ValueError("Mesh must have a positive, finite extent")
 
-    max_diff = max(
-        mesh_max_x - mesh_min_x,
-        mesh_max_y - mesh_min_y,
-        mesh_max_z - mesh_min_z
-    )
-
-    d = d * max_diff
+    executable = Path(__file__).resolve().parent / "pcm_cpp" / "build" / "pcm"
+    if not executable.is_file():
+        raise FileNotFoundError(
+            f"Point-cloud sampler not found at {executable}. "
+            "Build it using the instructions in research/pcm_cpp/README.md."
+        )
 
     mesh = mesh.extract_surface().triangulate()
     mesh = mesh.compute_normals(
@@ -113,88 +128,42 @@ def poisson_sample_surface(mesh, d: float, seed=42):
 
     vertices = np.asarray(mesh.points)
     print("Number of vertices:", len(vertices))
-    vertex_normals = np.asarray(mesh.point_data["Normals"])
-
-    # Extract triangle vertex indices.
     faces = np.asarray(mesh.faces).reshape(-1, 4)
     if not np.all(faces[:, 0] == 3):
         raise ValueError("Expected a triangulated mesh")
     triangles = faces[:, 1:]
 
-    tri = vertices[triangles]
-    cross = np.cross(tri[:, 1] - tri[:, 0],
-                     tri[:, 2] - tri[:, 0])
-    areas = 0.5 * np.linalg.norm(cross, axis=1)
+    with tempfile.TemporaryDirectory(prefix="pcm-") as directory:
+        input_path = Path(directory) / "mesh.txt"
+        output_path = Path(directory) / "samples.off"
+        with input_path.open("w", encoding="ascii") as input_file:
+            input_file.write(f"{len(vertices)} {len(triangles)} {max_diff:.17g}\n")
+            np.savetxt(input_file, vertices, fmt="%.17g")
+            np.savetxt(input_file, triangles, fmt="%d")
 
-    valid = areas > 1e-15
-    triangles = triangles[valid]
-    areas = areas[valid]
-
-    if len(areas) == 0:
-        raise ValueError("Mesh contains no non-degenerate triangles")
-
-    # Triangle selection probabilities proportional to area.
-    probabilities = areas / areas.sum()
-    rng = np.random.default_rng(seed)
-
-    # Spatial hash: cells have side length d / sqrt(3).
-    # Neighboring cells within the minimum-distance radius are checked.
-    cell_size = d / np.sqrt(3.0)
-    neighbor_range = int(np.ceil(d / cell_size))
-    grid = {}
-    samples = []
-    sample_normals = []
-
-    def cell_key(p):
-        return tuple(np.floor(p / cell_size).astype(int))
-
-    def accept(p):
-        key = cell_key(p)
-
-        for dx in range(-neighbor_range, neighbor_range + 1):
-            for dy in range(-neighbor_range, neighbor_range + 1):
-                for dz in range(-neighbor_range, neighbor_range + 1):
-                    bucket = grid.get(
-                        (key[0] + dx, key[1] + dy, key[2] + dz), []
-                    )
-                    for idx in bucket:
-                        if np.linalg.norm(samples[idx] - p) < d:
-                            return False
-
-        idx = len(samples)
-        samples.append(p)
-        grid.setdefault(key, []).append(idx)
-        return True
-
-    # Generate candidates uniformly over triangle areas.
-    # Stop after a long run of rejected candidates.
-    max_attempts = max(10000, len(vertices) * 10)
-    failures = 0
-    max_failures = max(5000, len(vertices) * 5)
-
-    while failures < max_failures and len(samples) < max_attempts:
-        ti = rng.choice(len(triangles), p=probabilities)
-        ids = triangles[ti]
-        a, b, c = vertices[ids]
-
-        # Uniform random point in a triangle.
-        u, v = rng.random(2)
-        su = np.sqrt(u)
-        bary = np.array([1 - su, su * (1 - v), su * v])
-        p = bary @ np.array([a, b, c])
-
-        if accept(p):
-            # Interpolate the vertex normals using barycentric coordinates.
-            n = bary @ vertex_normals[ids]
-
-            sample_normals.append(
-                cross[valid][ti] / np.linalg.norm(cross[valid][ti])
+        result = subprocess.run(
+            [str(executable), str(input_path), str(output_path), str(d), str(cpp_seed)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode:
+            raise RuntimeError(
+                f"Point-cloud sampling failed (exit {result.returncode}): "
+                f"{result.stderr.strip()}"
             )
-            failures = 0
-        else:
-            failures += 1
 
-    return np.asarray(samples), np.asarray(sample_normals)
+        with output_path.open("r", encoding="ascii") as output_file:
+            if output_file.readline().strip() != "NOFF":
+                raise ValueError("Point-cloud sampler returned an invalid NOFF file")
+            counts = output_file.readline().split()
+            if len(counts) != 3 or counts[1:] != ["0", "0"]:
+                raise ValueError("Point-cloud sampler returned invalid NOFF counts")
+            count = int(counts[0])
+            samples = np.loadtxt(output_file, ndmin=2)
+        if samples.shape != (count, 6):
+            raise ValueError("Point-cloud sampler returned an invalid number of samples")
+        return samples[:, :3], samples[:, 3:]
 
 def write_samples_off(points, normals, file_path):
     points = np.asarray(points)

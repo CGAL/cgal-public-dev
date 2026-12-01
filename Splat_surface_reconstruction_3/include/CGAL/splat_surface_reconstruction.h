@@ -161,12 +161,14 @@ namespace CGAL {
         TriangleMesh& output_mesh,
         Initialization_method init_method = Initialization_method::DEFAULT,
         FT feature_angle_minimum = FT(30.0),
-        bool use_cgal_triangulation = false)
+        bool use_cgal_triangulation = false,
+        bool perform_candidate_ordering = false)
       : mesh_(output_mesh),
         grid_(make_grid(points, d)),
         points_pm_(get(CGAL::vertex_point, mesh_)),
         surface_approximation_(std::make_unique<Splat_surface_approximation>(points, normals, grid_)),
-        use_cgal_triangulation_(use_cgal_triangulation) {
+        use_cgal_triangulation_(use_cgal_triangulation),
+        perform_candidate_ordering_(perform_candidate_ordering) {
 
 
         // TODO add these writes back
@@ -325,11 +327,6 @@ namespace CGAL {
           put(points_pm_, nv, cand.position);
           put(normals_pm_, nv, cand.normal);
 
-          if (!CGAL::is_valid_halfedge_graph(mesh_, false)) {
-            CGAL::is_valid_halfedge_graph(mesh_, true);
-            export_halfedge_mesh_json(mesh_, "invalid_mesh.json");
-          }
-
           CGAL_assertion(CGAL::is_valid_halfedge_graph(mesh_, false));
 
 
@@ -341,8 +338,6 @@ namespace CGAL {
 
           on_child_added(cand.first, cand.second);
 
-          assert_valid_halfedges();
-
           insert_mesh_vertex(nv);
 
           push_candidates_from_vertex(nv);
@@ -351,9 +346,8 @@ namespace CGAL {
            || (num_vertices(mesh_) < 1000 && num_vertices(mesh_) % 100 == 0)
            || (num_vertices(mesh_) % 1000 == 0)) {
             std::cout << num_vertices(mesh_) << " vertices in mesh." << "\n";
-            export_halfedge_mesh_json(mesh_, ("progress_" + std::to_string(num_vertices(mesh_)) + ".json").c_str());
+            //export_halfedge_mesh_json(mesh_, ("progress_" + std::to_string(num_vertices(mesh_)) + ".json").c_str());
           }
-
 
           CGAL_assertion(CGAL::is_valid_halfedge_graph(mesh_, false));
         }
@@ -391,8 +385,6 @@ namespace CGAL {
           std::cout << "SOME VERTICES ARE NOT ORDERED CORRECTLY IN FINAL MESH" << std::endl;
         }
         CGAL_assertion(are_vertices_ordered_correctly);
-
-        //assert_valid_triangle_faces();
 
         //assert_final_mesh_manifold();
 
@@ -488,158 +480,8 @@ namespace CGAL {
         return CGAL::orientation(p0, p1, p2, CGAL::ORIGIN + normal) == CGAL::POSITIVE;
       }
 
-      // Asserts that all triangle faces in the mesh have valid halfedge connections
-      void assert_valid_triangle_faces() const {
-        size_t num_halfedges = halfedges(mesh_).size();
-
-        std::vector<bool> halfedge_visited(num_halfedges, false);
-        
-        for (halfedge_descriptor h0 : halfedges(mesh_)) {
-          const auto h0_target = target(h0, mesh_);
-          const auto h0_source = source(h0, mesh_);
-
-          for (halfedge_descriptor h1 : halfedges_around_source(h0_target, mesh_)) {
-
-            // Not a halfedge that can complete the triangle
-            if (source(h1, mesh_) != h0_target) {
-              continue;
-            }
-
-            const auto h1_target = target(h1, mesh_);
-
-            for (halfedge_descriptor h2 : halfedges_around_source(h1_target, mesh_)) {
-              
-              // Not a halfedge that can complete the triangle
-              if (source(h2, mesh_) != h1_target) {
-                continue;
-              }
-
-              const auto h2_target = target(h2, mesh_);
-
-              if (!is_halfedge_inside(h0, h0_target, h1_target, h2_target) ||
-                  !is_halfedge_inside(h1, h1_target, h2_target, h0_target) ||
-                  !is_halfedge_inside(h2, h2_target, h0_target, h1_target)) {
-                continue;
-              }
-              
-              if (h2_target != h0_source) {
-                continue;
-              }
-
-              bool loop_correct = (next(h0, mesh_) == h1 && next(h1, mesh_) == h2 && next(h2, mesh_) == h0);
-
-              // Check that the edges are oriented correctly
-              Point_3 p_a = points_pm_[h0_source];
-              Point_3 p_b = points_pm_[h0_target];
-              Point_3 p_c = points_pm_[h1_target];
-
-              Vector_3 normal_a = normals_pm_[h0_source];
-              Vector_3 normal_b = normals_pm_[h0_target];
-              Vector_3 normal_c = normals_pm_[h1_target];
-              Vector_3 final_normal = normal_a + normal_b + normal_c;
-              final_normal = final_normal / std::sqrt(final_normal.squared_length());
-
-              CGAL::Orientation orientation = CGAL::internal::Splat_surface_reconstruction_3::orient3<Point_3, Vector_3>(p_a, p_b, p_c, final_normal);
-
-              bool orientation_correct = (orientation == CGAL::LEFT_TURN);
-
-              if (orientation_correct != loop_correct) {
-                // export_halfedge_mesh_json(mesh_, "invalid_orientation.json");
-                // std::cout << "Invalid orientation detected for triangle: h0=" << h0 << ", h1=" << h1 << ", h2=" << h2 << std::endl;
-                // std::cout << h0 << ": " << h0_source << "->" << h0_target << " (next: " << next(h0, mesh_) << ")" << std::endl;
-                // std::cout << h1 << ": " << source(h1, mesh_) << "->" << target(h1, mesh_) << " (next: " << next(h1, mesh_) << ")" << std::endl;
-                // std::cout << h2 << ": " << source(h2, mesh_) << "->" << target(h2, mesh_) << " (next: " << next(h2, mesh_) << ")" << std::endl;
-                // std::cout << "Orientation: " << orientation << std::endl;
-                // std::cout << "Points: p_a=" << p_a << ", p_b=" << p_b << ", p_c=" << p_c << std::endl;
-                // std::cout << "Final normal: " << final_normal << std::endl;
-              }
-
-              // If the orientation does not match the loop correctness, report an error.
-              // A loop can have incorrect orientation but only if the loop is also incorrect.
-              // However, if the loop is incorrect, this does not imply that the orientation is incorrect.
-              //CGAL_assertion(implies(loop_correct, orientation_correct));
-            }
-          }
-        }
-        std::cout << "Finished checking all triangle faces." << std::endl;
-      }
-
       bool implies(bool b1, bool b2) const {
         return !b1 || b2;
-      }
-
-      void assert_valid_triangle_loops() const {
-        size_t num_halfedges = halfedges(mesh_).size();
-
-        std::vector<bool> halfedge_visited(num_halfedges, false);
-        
-        for (halfedge_descriptor h0 : halfedges(mesh_)) {
-          const auto h0_target = target(h0, mesh_);
-          const auto h0_source = source(h0, mesh_);
-
-          for (halfedge_descriptor h1 : halfedges_around_source(h0_target, mesh_)) {
-
-            // Not a halfedge that can complete the triangle
-            if (source(h1, mesh_) != h0_target) {
-              continue;
-            }
-
-            const auto h1_target = target(h1, mesh_);
-
-            for (halfedge_descriptor h2 : halfedges_around_source(h1_target, mesh_)) {
-              
-              // Not a halfedge that can complete the triangle
-              if (source(h2, mesh_) != h1_target) {
-                continue;
-              }
-
-              const auto h2_target = target(h2, mesh_);
-
-              if (!is_halfedge_inside(h0, h0_target, h1_target, h2_target) ||
-                  !is_halfedge_inside(h1, h1_target, h2_target, h0_target) ||
-                  !is_halfedge_inside(h2, h2_target, h0_target, h1_target)) {
-                continue;
-              }
-              
-              if (h2_target != h0_source) {
-                continue;
-              }
-
-              bool loop_correct = (next(h0, mesh_) == h1 && next(h1, mesh_) == h2 && next(h2, mesh_) == h0);
-
-              // Check that the edges are oriented correctly
-              Point_3 p_a = points_pm_[h0_source];
-              Point_3 p_b = points_pm_[h0_target];
-              Point_3 p_c = points_pm_[h1_target];
-
-              Vector_3 normal_a = normals_pm_[h0_source];
-              Vector_3 normal_b = normals_pm_[h0_target];
-              Vector_3 normal_c = normals_pm_[h1_target];
-              Vector_3 final_normal = normal_a + normal_b + normal_c;
-              final_normal = final_normal / std::sqrt(final_normal.squared_length());
-
-              CGAL::Orientation orientation = CGAL::internal::Splat_surface_reconstruction_3::orient3<Point_3, Vector_3>(p_a, p_b, p_c, final_normal);
-
-              bool orientation_correct = (orientation == CGAL::LEFT_TURN);
-
-              // if (orientation_correct != loop_correct) {
-              //   export_halfedge_mesh_json(mesh_, "invalid_orientation.json");
-              //   std::cout << "Invalid orientation detected for triangle: h0=" << h0 << ", h1=" << h1 << ", h2=" << h2 << std::endl;
-              //   std::cout << h0 << ": " << h0_source << "->" << h0_target << " (next: " << next(h0, mesh_) << ")" << std::endl;
-              //   std::cout << h1 << ": " << source(h1, mesh_) << "->" << target(h1, mesh_) << " (next: " << next(h1, mesh_) << ")" << std::endl;
-              //   std::cout << h2 << ": " << source(h2, mesh_) << "->" << target(h2, mesh_) << " (next: " << next(h2, mesh_) << ")" << std::endl;
-              //   std::cout << "Orientation: " << orientation << std::endl;
-              //   std::cout << "Points: p_a=" << p_a << ", p_b=" << p_b << ", p_c=" << p_c << std::endl;
-              //   std::cout << "Final normal: " << final_normal << std::endl;
-              // }
-
-              // The loop being correct implies that the orientation should also be correct.
-              // If the loop is not correct, the orientation may or may not be correct.
-              //CGAL_assertion(implies(loop_correct, orientation_correct));
-            }
-          }
-        }
-        std::cout << "Finished checking all triangle loops." << std::endl;
       }
 
       void assert_final_mesh_manifold() const {
@@ -749,28 +591,6 @@ namespace CGAL {
               "An edge has more than two incident faces");
       }
 
-      void assert_valid_halfedges() const {
-        // Every halfedge should have exactly one previous halfedge
-        std::vector<bool> has_prev(num_halfedges(mesh_), false);
-
-        for (const auto h : halfedges(mesh_))
-        {
-          const auto h_next = next(h, mesh_);
-          if (has_prev[h_next.idx()]) {
-            std::cout << "found halfedge with two halfedges pointing to it: " << h_next << std::endl;
-            export_halfedge_mesh_json(mesh_, "double_prev_halfedge.json");
-          }
-          CGAL_assertion(h_next != TriangleMesh::null_halfedge());
-          CGAL_assertion(!has_prev[h_next.idx()]);
-          has_prev[h_next.idx()] = true;
-        }
-
-        for (const auto h : halfedges(mesh_))
-        {
-          CGAL_assertion(has_prev[h.idx()] && "Halfedge has no previous halfedge");
-        }
-      }
-
       /**
        * @brief Inserts a mesh vertex into the spatial lookup structure.
        *
@@ -795,30 +615,34 @@ namespace CGAL {
        *
        * @return Mesh vertices in neighboring grid cells.
       */
-      std::vector<vertex_descriptor> nearby_mesh_vertices(const Point_3& p, FT radius) const {
-        std::vector<vertex_descriptor> out;
-
+      template <typename Visitor>
+      bool for_each_nearby_mesh_vertex(const Point_3& p, FT radius, Visitor&& visitor) const {
         int cx, cy, cz;
 
         if (!grid_.to_grid_coordinates(p, cx, cy, cz))
-          return out;
+          return false;
 
         const int r = (std::max)(
           1,
           static_cast<int>(std::ceil(CGAL::to_double(radius) / CGAL::to_double(grid_.get_box_size()))));
 
-        for (int dx = -r; dx <= r; ++dx)
-          for (int dy = -r; dy <= r; ++dy)
+        for (int dx = -r; dx <= r; ++dx) {
+          for (int dy = -r; dy <= r; ++dy) {
             for (int dz = -r; dz <= r; ++dz) {
               if (!grid_.valid_coordinates(cx + dx, cy + dy, cz + dz))
                 continue;
 
               const auto& cell = mesh_vertices_per_cell_[grid_.flat_index(cx + dx, cy + dy, cz + dz)];
 
-              out.insert(out.end(), cell.begin(), cell.end());
+              for (vertex_descriptor v : cell) {
+                if (!visitor(v))
+                  return false;
+              }
             }
+          }
+        }
 
-        return out;
+        return true;
       }
 
       /**
@@ -946,16 +770,18 @@ namespace CGAL {
       void push_candidates_from_vertex(vertex_descriptor nv) {
         const Point_3 p = get(points_pm_, nv);
 
-        auto nearby = nearby_mesh_vertices(p, FT(8.0) * grid_.get_box_size());
+        auto nearby = for_each_nearby_mesh_vertex(p, FT(8.0) * grid_.get_box_size(), 
+          [&](vertex_descriptor other_v) {
 
-        for (vertex_descriptor other_v : nearby) {
+            if (other_v == nv) {
+              return true;
+            }
 
-          if (other_v == nv) {
-            continue;
+            push_candidates_from_parents(nv, other_v);
+
+            return true;
           }
-
-          push_candidates_from_parents(nv, other_v);
-        }
+        );
       }
 
       /**
@@ -1000,16 +826,7 @@ namespace CGAL {
 
         // Find all intersections with the surface approximation.
         std::vector<std::pair<Point_3, Vector_3>> hits =
-          surface_approximation_->intersect_circle(circle_center, circle_normal, circle_radius);
-
-        const Vector_3 surface_normal = surface_approximation_->box_normal(pa + (pb - pa) / FT(2.0));
-
-        // Sort the hits based on their placement relative to the surface normal
-        // std::sort(hits.begin(), hits.end(), [&](const std::pair<Point_3, Vector_3>& a, const std::pair<Point_3, Vector_3>& b) {
-        //   const Vector_3 a_dir = a.first - pm;
-        //   const Vector_3 b_dir = b.first - pm;
-        //   return CGAL::scalar_product(a_dir, surface_normal) < CGAL::scalar_product(b_dir, surface_normal);
-        // });
+          surface_approximation_->intersect_circle(circle_center, circle_normal, circle_radius, perform_candidate_ordering_);
 
         for (const auto& [p, normal] : hits) {
           // Changed: add this check
@@ -1053,13 +870,12 @@ namespace CGAL {
         const FT tol2 = tol * tol;
         const FT epsilon = FT(1e-6);
 
-        auto nearby = nearby_mesh_vertices(p, FT(2.0) * grid_.get_box_size());
-        for (vertex_descriptor vd : nearby) {
-          if (CGAL::squared_distance(get(points_pm_, vd), p) < tol2 - epsilon) {
-            return true;
+        return !for_each_nearby_mesh_vertex(
+          p, FT(2.0) * tol,
+          [&](vertex_descriptor vd) {
+            return CGAL::squared_distance(get(points_pm_, vd), p) >= tol2 - epsilon;
           }
-        }
-        return false;
+        );
       }
 
       /**
@@ -1889,89 +1705,85 @@ namespace CGAL {
         const Point_2 proj_1 = CGAL::internal::Splat_surface_reconstruction_3::project<Point_3, Vector_3, Point_2>(point_1, local_origin, u, v);
         const Point_2 proj_2 = CGAL::internal::Splat_surface_reconstruction_3::project<Point_3, Vector_3, Point_2>(point_2, local_origin, u, v);
 
-        auto nearby = nearby_mesh_vertices(
-          center, FT(3.0) * grid_.get_box_size()
-        );
+        Vector_2 dir_proj_1_2 = proj_2 - proj_1;
+        if (dir_proj_1_2 == CGAL::NULL_VECTOR) {
+          return false;
+        }
+
+        dir_proj_1_2 = CGAL::internal::Splat_surface_reconstruction_3::normalize_vec<Vector_2, FT>(dir_proj_1_2);
 
         bool is_target = point_2 == points_pm_[vertex_descriptor(0)];
 
         const FT radius = FT(2.0) * grid_.get_box_size();
         const FT height = FT(1.0) * grid_.get_box_size();
 
-        std::vector<std::pair<Point_2, Point_2>> checked_edges;
+        bool valid = for_each_nearby_mesh_vertex(
+          center, FT(3.0) * grid_.get_box_size(), [&](vertex_descriptor vtx) {
+            const Point_3 v_point = get(points_pm_, vtx); 
 
-        for (vertex_descriptor vtx : nearby) {
-          const Point_3 v_point = get(points_pm_, vtx);
-
-          if (!CGAL::internal::Splat_surface_reconstruction_3::point_in_cylinder<Point_3, Vector_3, FT>(v_point, center, n, radius, height)) {
-            continue;
-          }
-
-
-          for (halfedge_descriptor h : halfedges_around_target(vtx, mesh_)) {
-            const vertex_descriptor s = source(h, mesh_);
-            const vertex_descriptor t = target(h, mesh_);
-
-            const Point_3 q0 = get(points_pm_, s);
-            const Point_3 q1 = get(points_pm_, t);
-
-            const Point_2 E0 = CGAL::internal::Splat_surface_reconstruction_3::project<Point_3, Vector_3, Point_2>(q0, local_origin, u, v);
-            const Point_2 E1 = CGAL::internal::Splat_surface_reconstruction_3::project<Point_3, Vector_3, Point_2>(q1, local_origin, u, v);
-
-            checked_edges.push_back(std::make_pair(E0, E1));
-
-            bool proj_1_is_E0 = CGAL::internal::Splat_surface_reconstruction_3::approximately_equal<Point_2>(proj_1, E0);
-            bool proj_1_is_E1 = CGAL::internal::Splat_surface_reconstruction_3::approximately_equal<Point_2>(proj_1, E1);
-            bool proj_2_is_E0 = CGAL::internal::Splat_surface_reconstruction_3::approximately_equal<Point_2>(proj_2, E0);
-            bool proj_2_is_E1 = CGAL::internal::Splat_surface_reconstruction_3::approximately_equal<Point_2>(proj_2, E1);
-
-            if (proj_1_is_E0 && proj_2_is_E1) {
-              return false;
-            }
-            if (proj_1_is_E1 && proj_2_is_E0) {
-              return false;
-            }
-            Vector_2 dir_proj_1_2 = proj_2 - proj_1;
-            if (dir_proj_1_2 == CGAL::NULL_VECTOR) {
-              return false;
+            if (!CGAL::internal::Splat_surface_reconstruction_3::point_in_cylinder<Point_3, Vector_3, FT>(v_point, center, n, radius, height)) {
+              return true;
             }
 
-            dir_proj_1_2 = CGAL::internal::Splat_surface_reconstruction_3::normalize_vec<Vector_2, FT>(dir_proj_1_2);
+            for (halfedge_descriptor h : halfedges_around_target(vtx, mesh_)) {
+              const vertex_descriptor s = source(h, mesh_);
+              const vertex_descriptor t = target(h, mesh_);
 
-            // the projected line must not have the exact same direction as the edge being checked
-            Vector_2 dir_edge_0_1 = E1 - E0;
-            if (dir_edge_0_1 == CGAL::NULL_VECTOR) {
-              return false;
-            }
+              const Point_3 q0 = get(points_pm_, s);
+              const Point_3 q1 = get(points_pm_, t);
 
-            dir_edge_0_1 = CGAL::internal::Splat_surface_reconstruction_3::normalize_vec<Vector_2, FT>(dir_edge_0_1);
+              const Point_2 E0 = CGAL::internal::Splat_surface_reconstruction_3::project<Point_3, Vector_3, Point_2>(q0, local_origin, u, v);
+              const Point_2 E1 = CGAL::internal::Splat_surface_reconstruction_3::project<Point_3, Vector_3, Point_2>(q1, local_origin, u, v);
 
-            bool dir_proj_is_parallel_to_edge = 
-              CGAL::internal::Splat_surface_reconstruction_3::approximately_equal_vector<Vector_2>(dir_proj_1_2, dir_edge_0_1);
+              bool proj_1_is_E0 = CGAL::internal::Splat_surface_reconstruction_3::approximately_equal<Point_2>(proj_1, E0);
+              bool proj_1_is_E1 = CGAL::internal::Splat_surface_reconstruction_3::approximately_equal<Point_2>(proj_1, E1);
+              bool proj_2_is_E0 = CGAL::internal::Splat_surface_reconstruction_3::approximately_equal<Point_2>(proj_2, E0);
+              bool proj_2_is_E1 = CGAL::internal::Splat_surface_reconstruction_3::approximately_equal<Point_2>(proj_2, E1);
 
-            bool dir_proj_is_antiparallel_to_edge = 
-              CGAL::internal::Splat_surface_reconstruction_3::approximately_equal_vector<Vector_2>(dir_proj_1_2, -dir_edge_0_1);
-
-            // the projected line must not have the exact same direction, 
-            // otherwise it would be impossible to determine their order when projecting onto the 2D plane.
-            if (proj_1_is_E0 || proj_2_is_E1) {
-              if (dir_proj_is_parallel_to_edge) {
+              if (proj_1_is_E0 && proj_2_is_E1) {
                 return false;
               }
-            } 
-            if (proj_1_is_E1 || proj_2_is_E0) {
-              if (dir_proj_is_antiparallel_to_edge) {
+              if (proj_1_is_E1 && proj_2_is_E0) {
+                return false;
+              }
+
+              // the projected line must not have the exact same direction as the edge being checked
+              Vector_2 dir_edge_0_1 = E1 - E0;
+              if (dir_edge_0_1 == CGAL::NULL_VECTOR) {
+                return false;
+              }
+
+              dir_edge_0_1 = CGAL::internal::Splat_surface_reconstruction_3::normalize_vec<Vector_2, FT>(dir_edge_0_1);
+
+              bool dir_proj_is_parallel_to_edge = 
+                CGAL::internal::Splat_surface_reconstruction_3::approximately_equal_vector<Vector_2>(dir_proj_1_2, dir_edge_0_1);
+
+              bool dir_proj_is_antiparallel_to_edge = 
+                CGAL::internal::Splat_surface_reconstruction_3::approximately_equal_vector<Vector_2>(dir_proj_1_2, -dir_edge_0_1);
+
+              // the projected line must not have the exact same direction, 
+              // otherwise it would be impossible to determine their order when projecting onto the 2D plane.
+              if (proj_1_is_E0 || proj_2_is_E1) {
+                if (dir_proj_is_parallel_to_edge) {
+                  return false;
+                }
+              } 
+              if (proj_1_is_E1 || proj_2_is_E0) {
+                if (dir_proj_is_antiparallel_to_edge) {
+                  return false;
+                }
+              }
+
+              if (CGAL::internal::Splat_surface_reconstruction_3::intersect_2d<Point_2, Kernel>(proj_1, proj_2, E0, E1)) {
                 return false;
               }
             }
 
-            if (CGAL::internal::Splat_surface_reconstruction_3::intersect_2d<Point_2, Kernel>(proj_1, proj_2, E0, E1)) {
-              return false;
-            }
+            return true;
           }
-        }
+        );
 
-        return true;
+        return valid;
       }
 
       /**
@@ -2821,6 +2633,8 @@ namespace CGAL {
       std::array<std::deque<Candidate>, NUM_PRIORITIES> candidate_queues_; // candidate_queues_[p] contains all candidates with priority p
 
       const std::size_t window_size_ = 8;
+
+      bool perform_candidate_ordering_{ false };
 
       std::vector<std::vector<vertex_descriptor>> mesh_vertices_per_cell_;
 

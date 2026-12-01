@@ -15,6 +15,8 @@
 
 #include <CGAL/boost/graph/iterator.h>
 
+#include "splat_reconstruction_methods.h"
+
 #include <vector>
 #include <fstream>
 #include <string>
@@ -32,7 +34,6 @@ typedef Kernel::FT FT;
 typedef boost::graph_traits<Polyhedron>::vertex_descriptor vertex_descriptor;
 
 typedef CGAL::Splat_surface_reconstruction_3<std::vector<Point>, std::vector<Vector_3>, Polyhedron> Splat_surface_reconstruction;
-
 
 // analysis
 
@@ -369,6 +370,12 @@ void compute_normals_if_missing(std::vector<Point>& points,
     CGAL::parameters::point_map(CGAL::make_random_access_property_map(points)).normal_map(CGAL::make_random_access_property_map(normals)));
 }
 
+
+
+
+
+
+
 bool affirms(const std::string& value)
 {
   return value == "true"
@@ -389,6 +396,8 @@ int main(int argc, char* argv[])
   bool compute_normals = false;
   bool compute_qualities = false;
   bool use_cgal_triangulation = false;
+  std::string algorithm = "splat";
+  bool perform_candidate_ordering = false;
 
   using Reconstruction =
     CGAL::Splat_surface_reconstruction_3<
@@ -398,6 +407,11 @@ int main(int argc, char* argv[])
 
   Reconstruction::Initialization_method init_method =
     Reconstruction::Initialization_method::FEATURE_AWARE;
+
+
+  #ifdef CGAL_LINKED_WITH_TBB
+  std::cout << "TBB is linked, using parallel algorithms." << std::endl;
+  #endif
 
   // Parse arguments.
   for (int i = 1; i < argc; ++i)
@@ -416,6 +430,9 @@ int main(int argc, char* argv[])
 
     if (arg == "--input")
       filename = next_value();
+
+    else if (arg == "--algorithm")
+      algorithm = next_value();
 
     else if (arg == "--type")
       input_type = next_value();
@@ -437,6 +454,9 @@ int main(int argc, char* argv[])
 
     else if (arg == "--compute-qualities")
       compute_qualities = affirms(next_value());
+
+    else if (arg == "--perform-candidate-ordering")
+      perform_candidate_ordering = affirms(next_value());
 
     else if (arg == "--init")
     {
@@ -464,11 +484,13 @@ int main(int argc, char* argv[])
 
   // Validate arguments.
   if (filename.empty() ||
-      (input_type != "mesh" && input_type != "point-cloud"))
+    (input_type != "mesh" && input_type != "point-cloud") ||
+    (algorithm != "splat" && algorithm != "poisson" && algorithm != "advancing-front" && algorithm != "scale-space"))
   {
     std::cerr
       << "Usage: " << argv[0]
       << " --input <file> --type <mesh|point-cloud>"
+      << " [--algorithm <splat|poisson|advancing-front|scale-space>]"
       << " [--d <value>]"
       << " [--init <default|feature_aware>]"
       << " [--feature-angle <degrees>]"
@@ -476,19 +498,24 @@ int main(int argc, char* argv[])
       << " [--compute-normals <true|false>]"
       << " [--compute-qualities <true|false>]"
       << " [--use-cgal-triangulation <true|false>]"
+      << " [--perform-candidate-ordering <true|false>]"
       << std::endl;
     return EXIT_FAILURE;
   }
-
-  std::cout << "Input: " << filename << std::endl;
-  std::cout << "Input type: " << input_type << std::endl;
 
   Polyhedron output_mesh;
   double average_spacing = 0.0;
   std::vector<Point> points;
 
-  if (input_type == "point-cloud")
+  if (algorithm == "poisson" || algorithm == "advancing-front" || algorithm == "scale-space")
   {
+    if (input_type != "point-cloud") {
+      std::cerr << "Error: algorithm " << algorithm << " requires a point cloud as input."
+                << std::endl;
+      return EXIT_FAILURE;
+    }
+
+
     // Read point cloud.
     std::vector<Vector_3> normals;
 
@@ -538,73 +565,146 @@ int main(int argc, char* argv[])
     compute_normals_if_missing(points, normals, 6);
 
     std::cout << "Average spacing: " << average_spacing << std::endl;
-    std::cout << "d: " << d << std::endl;
 
-    // Construct point-cloud reconstruction.
-    Reconstruction reconstruction(
-      points,
-      normals,
-      d,
-      output_mesh,
-      init_method,
-      FT(feature_angle_minimum),
-      use_cgal_triangulation
-    );
-
-    reconstruction.run();
-  }
-  else // input_type == "mesh"
-  {
-    // Read input mesh.
-    Polyhedron input_mesh;
-
-    if (!CGAL::IO::read_polygon_mesh(filename, input_mesh) ||
-        input_mesh.is_empty() ||
-        !CGAL::is_triangle_mesh(input_mesh))
-    {
-      std::cerr << "Error: cannot read a valid triangle mesh!"
-                << std::endl;
+    if (algorithm == "poisson") {
+      reconstruction_methods::poisson_reconstruction(points, normals, output_mesh, d);
+    }
+    else if (algorithm == "advancing-front") {
+      reconstruction_methods::advancing_front_reconstruction(points, output_mesh);
+    }
+    else if (algorithm == "scale-space") {
+      reconstruction_methods::scale_space_reconstruction(points, output_mesh);
+    }
+    else {
+      std::cerr << "Error: unknown algorithm " << algorithm << std::endl;
       return EXIT_FAILURE;
     }
 
-    // Collect input mesh vertices.
-    points.reserve(num_vertices(input_mesh));
+    // Perform isotropic remeshing
+    reconstruction_methods::isotropic_remesh(output_mesh, d);
+  }
+  else
+  {
+    if (input_type == "point-cloud")
+    {
+      // Read point cloud.
+      std::vector<Vector_3> normals;
 
-    for (vertex_descriptor v : vertices(input_mesh))
-      points.push_back(input_mesh.point(v));
+      const std::string extension =
+        std::filesystem::path(filename).extension().string();
 
-    // Normalize geometry using the same normalization as
-    // the point-cloud implementation.
-    std::cout << "Centering and scaling input mesh..."
-              << std::endl;
+      if (extension == ".off")
+      {
+        if (!read_off_file(filename, points, normals))
+        {
+          std::cerr << "Error: cannot read point cloud!"
+                    << std::endl;
+          return EXIT_FAILURE;
+        }
+      }
+      else if (extension == ".xyz")
+      {
+        if (!read_xyz_file(filename, points, normals))
+        {
+          std::cerr << "Error: cannot read point cloud!"
+                    << std::endl;
+          return EXIT_FAILURE;
+        }
+      }
+      else
+      {
+        std::cerr << "Unsupported point-cloud format: "
+                  << extension << std::endl;
+        return EXIT_FAILURE;
+      }
 
-    center_and_scale_point_cloud(points);
+      // Normalize geometry.
+      std::cout << "Centering and scaling point cloud..."
+                << std::endl;
 
-    // Apply the same transformation to the input mesh.
-    auto vertex_it = vertices(input_mesh).begin();
+      center_and_scale_point_cloud(points);
 
-    for (std::size_t i = 0; i < points.size(); ++i, ++vertex_it)
-      input_mesh.point(*vertex_it) = points[i];
+      average_spacing =
+        CGAL::compute_average_spacing<
+          CGAL::Parallel_if_available_tag>(points, 2);
 
-    // Estimate spacing from the mesh vertices.
-    average_spacing =
-      CGAL::compute_average_spacing<
-        CGAL::Parallel_if_available_tag>(points, 2);
+      if (compute_normals) {
+        normals.clear();
+      }
 
-    std::cout << "Average spacing: " << average_spacing << std::endl;
-    std::cout << "d: " << d << std::endl;
+      // Compute normals if missing.
+      compute_normals_if_missing(points, normals, 6);
 
-    // Construct mesh-input reconstruction.
-    Reconstruction reconstruction(
-      input_mesh,
-      d,
-      output_mesh,
-      init_method,
-      FT(feature_angle_minimum),
-      use_cgal_triangulation
-    );
+      std::cout << "Average spacing: " << average_spacing << std::endl;
+      std::cout << "d: " << d << std::endl;
 
-    reconstruction.run();
+      // Construct point-cloud reconstruction.
+      Reconstruction reconstruction(
+        points,
+        normals,
+        d,
+        output_mesh,
+        init_method,
+        FT(feature_angle_minimum),
+        use_cgal_triangulation,
+        perform_candidate_ordering
+      );
+
+      reconstruction.run();
+    }
+    else // input_type == "mesh"
+    {
+      // Read input mesh.
+      Polyhedron input_mesh;
+
+      if (!CGAL::IO::read_polygon_mesh(filename, input_mesh) ||
+          input_mesh.is_empty() ||
+          !CGAL::is_triangle_mesh(input_mesh))
+      {
+        std::cerr << "Error: cannot read a valid triangle mesh!"
+                  << std::endl;
+        return EXIT_FAILURE;
+      }
+
+      // Collect input mesh vertices.
+      points.reserve(num_vertices(input_mesh));
+
+      for (vertex_descriptor v : vertices(input_mesh))
+        points.push_back(input_mesh.point(v));
+
+      // Normalize geometry using the same normalization as
+      // the point-cloud implementation.
+      std::cout << "Centering and scaling input mesh..."
+                << std::endl;
+
+      center_and_scale_point_cloud(points);
+
+      // Apply the same transformation to the input mesh.
+      auto vertex_it = vertices(input_mesh).begin();
+
+      for (std::size_t i = 0; i < points.size(); ++i, ++vertex_it)
+        input_mesh.point(*vertex_it) = points[i];
+
+      // Estimate spacing from the mesh vertices.
+      average_spacing =
+        CGAL::compute_average_spacing<
+          CGAL::Parallel_if_available_tag>(points, 2);
+
+      std::cout << "Average spacing: " << average_spacing << std::endl;
+      std::cout << "d: " << d << std::endl;
+
+      // Construct mesh-input reconstruction.
+      Reconstruction reconstruction(
+        input_mesh,
+        d,
+        output_mesh,
+        init_method,
+        FT(feature_angle_minimum),
+        use_cgal_triangulation
+      );
+
+      reconstruction.run();
+    }
   }
 
   // Write output.

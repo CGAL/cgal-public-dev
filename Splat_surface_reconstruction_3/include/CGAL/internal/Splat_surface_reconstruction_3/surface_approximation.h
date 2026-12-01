@@ -55,7 +55,7 @@ class Surface_approximation {
 
     virtual Vector_3 box_normal(const Point_3& p) const = 0;
 
-    virtual std::vector<std::pair<Point_3, Vector_3>> intersect_circle(const Point_3& center, const Vector_3& normal, const FT radius) const = 0;
+    virtual std::vector<std::pair<Point_3, Vector_3>> intersect_circle(const Point_3& center, const Vector_3& normal, const FT radius, bool perform_candidate_ordering) const = 0;
 
     virtual std::vector<Feature_segment> find_feature_segments(FT minimum_angle) = 0;
 

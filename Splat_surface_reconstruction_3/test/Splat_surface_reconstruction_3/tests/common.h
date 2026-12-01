@@ -254,6 +254,9 @@ struct Splat_surface_approximation_test_access {
   static const Vector_3& splat_normal(const TestApproximation& approximation, Index index) {
     return approximation.splat_normal(index);
   }
+  static void set_splat_normal(TestApproximation& approximation, Index index, const Vector_3& normal) {
+    approximation.normals_[index] = normal;
+  }
   static const FT& splat_size(const TestApproximation& approximation, Index index) {
     return approximation.splat_size(index);
   }
@@ -422,10 +425,6 @@ struct Splat_surface_reconstruction_3_test_access {
     return reconstruction.find_ear_candidates(cycle, verts, idx);
   }
 
-  static bool ear_clip_and_add_faces(Reconstruction& reconstruction, std::vector<halfedge_descriptor> cycle) {
-    return reconstruction.ear_clip_and_add_faces(cycle);
-  }
-
   static Vector_3 compute_cycle_normal(Reconstruction& reconstruction, const std::vector<vertex_descriptor>& verts)
   {
     return reconstruction.compute_cycle_normal(verts);
@@ -515,70 +514,6 @@ using MeshTestAccess =
   CGAL::internal::Splat_surface_reconstruction_3::Mesh_surface_approximation_test_access<Kernel, Polyhedron>;
 using Cell = SplatTestAccess::Cell;
 using Index = CGAL::Box_grid<Kernel>::Index;
-
-inline Polyhedron ear_clip_and_add_faces_helper(std::vector<Point> points, std::vector<Vector_3> normals) {
-  
-  Polyhedron mesh;
-
-  double average_spacing = CGAL::compute_average_spacing<CGAL::Parallel_if_available_tag>(points, 2);
-  std::cout << "Average spacing: " << average_spacing << std::endl;
-
-  double edge_length = average_spacing;
-
-  const auto bbox = CGAL::bounding_box(points.begin(), points.end()); // recompute bbox after centering and scaling
-
-
-  const FT padding = FT(1.1) * edge_length;
-
-  // const FT padding = 1e-8;
-  // Build the grid and insert points + normals.
-  CGAL::Box_grid<Kernel> grid{FT(edge_length),
-                              FT(bbox.xmin()-padding), FT(bbox.ymin()-padding), FT(bbox.zmin()-padding),
-                              FT(bbox.xmax()+padding), FT(bbox.ymax()+padding), FT(bbox.zmax()+padding)}; // initialize grid with cell size equal to average spacing and bounding box [-1,1]^3
-  
-  std::vector<vertex_descriptor> mesh_verts;
-  for (const Point& p : points)
-    mesh_verts.push_back(mesh.add_vertex(p));
-
-  const auto face = mesh.add_face(mesh_verts);
-  assert(face != Polyhedron::null_face());
-
-  // Construct the reconstruction after initializing the mesh.
-  Splat_surface_reconstruction reconstruction =
-    TestAccess::make_reconstruction(grid, mesh, normals);
-
-  // Extract the halfedge cycle and vertices in matching cyclic order.
-  std::vector<halfedge_descriptor> cycle;
-  std::vector<vertex_descriptor> verts;
-
-  auto h = halfedge(face, mesh);
-  const auto start = h;
-
-  do {
-    cycle.push_back(h);
-    verts.push_back(source(h, mesh));
-    
-    h = next(h, mesh);
-  } while (h != start);
-
-  const auto null_f = boost::graph_traits<Polyhedron>::null_face();
-
-  for (halfedge_descriptor h : cycle) {
-    set_face(h, null_f, mesh);
-  }
-
-  remove_face(face, mesh);
-
-  // Verify that there are no faces yet
-  assert(mesh.number_of_faces() == 0); // No faces should exist
-
-  TestAccess::ear_clip_and_add_faces(reconstruction, cycle);
-
-  return TestAccess::mesh(reconstruction);
-}
-
-
-
 
 inline void add_edge_to_mesh(Polyhedron& mesh, vertex_descriptor v0, vertex_descriptor v1) {
   auto h = mesh.add_edge(v0, v1);

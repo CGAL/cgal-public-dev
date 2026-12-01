@@ -190,7 +190,7 @@ class Mesh_surface_approximation : public Surface_approximation<Kernel_> {
      *
      * @return A vector of pairs, each containing an intersection point and the corresponding triangle normal.
      */
-    std::vector<std::pair<Point_3, Vector_3>> intersect_circle(const Point_3& circle_center, const Vector_3& circle_normal, const FT circle_radius) const override{
+    std::vector<std::pair<Point_3, Vector_3>> intersect_circle(const Point_3& circle_center, const Vector_3& circle_normal, const FT circle_radius, bool perform_candidate_ordering = false) const override{
       std::vector<std::pair<Point_3, Vector_3>> result;
 
       int cx, cy, cz;

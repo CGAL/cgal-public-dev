@@ -324,6 +324,13 @@ std::vector<Point_3> circle_intersects_splat(
 {
   std::vector<Point_3> result;
 
+  // Check whether the two overlap as spheres first (quick rejection)
+  const FT distance_centers_sq = CGAL::squared_distance(circle_center, splat_center);
+  FT max_distance_sq = circle_radius + splat_radius;
+  max_distance_sq = max_distance_sq * max_distance_sq;
+  if (distance_centers_sq > max_distance_sq)
+    return result;
+
   // Build an orthonormal basis (u, v) for the circle plane.
   std::vector<Vector_3> frame = compute_local_tangent_frame<Point_3, Vector_3, FT>(circle_normal);
   const Vector_3& u = frame[0];

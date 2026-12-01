@@ -2,6 +2,7 @@
 #include "tests/grid/test_box_grid.h"
 #include "tests/mesh_surface_approximation/test_mesh_surface_approximation.h"
 #include "tests/splat_surface_approximation/test_splat_surface_approximation.h"
+#include "tests/triangulation/test_triangulate.h"
 
 int main() {
   TestData test_data;
@@ -10,6 +11,7 @@ int main() {
   run_box_grid_tests(test_data);
   run_mesh_surface_approximation_tests(test_data);
   run_splat_surface_approximation_tests(test_data);
+  run_triangulation_tests(test_data);
 
   std::cout << "\n========== Test Summary ==========\n";
   std::cout << "Passed " << test_data.passed_tests << " out of " << test_data.total_tests << " tests\n";

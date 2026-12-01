@@ -166,14 +166,17 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
       return block_normals_[grid_.flat_index(ix,iy,iz)];
     }
 
-    std::vector<std::pair<Point_3, Vector_3>> intersect_circle(const Point_3& circle_center, const Vector_3& circle_normal, const FT circle_radius) const override{
+    std::vector<std::pair<Point_3, Vector_3>> intersect_circle(const Point_3& circle_center, const Vector_3& circle_normal, const FT circle_radius, bool perform_candidate_ordering = false) const override{
       std::vector<std::pair<Point_3, Vector_3>> result;
+      std::vector<Index> splats_hit;
 
       int cx, cy, cz;
 
       if (!grid_.to_grid_coordinates(circle_center, cx, cy, cz)) {
         return result;
       }
+
+      Vector_3 splat_centers_sum;
 
       // Iterate over all nearby splats
       int search_radius = static_cast<int>(std::ceil(circle_radius / grid_.get_box_size()));
@@ -194,6 +197,12 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
               static_cast<std::size_t>(nz)
             );
 
+            // Check whether the circle is even close to this box before iterating over its splats
+            const FT distance_to_box_squared = grid_.distance_to_box_squared(circle_center, nx, ny, nz);
+            if (distance_to_box_squared > circle_radius * circle_radius + 1e-10) {
+              continue;
+            }
+
             for (const Index& splat_idx : box_point_ids) {
               std::vector<Point_3> hits = circle_intersects_splat<Point_3, Vector_3, FT>(
                 circle_center, circle_normal, circle_radius, 
@@ -205,9 +214,66 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
               for (const Point_3& hit : hits) {
                 result.emplace_back(hit, splat_normal(splat_idx));
               }
+
+              if (hits.size() > 0) {
+                const bool already_hit =
+                    std::find(splats_hit.begin(), splats_hit.end(), splat_idx)
+                    != splats_hit.end();
+
+                if (!already_hit) {
+                  splats_hit.push_back(splat_idx);
+                  splat_centers_sum =
+                      splat_centers_sum + (splat_position(splat_idx) - CGAL::ORIGIN);
+                }
+              }
             }
           }
         }
+      }
+
+      // If no intersections were found, return early. No need to perform candidate ordering.
+      if (result.empty()) {
+        return result;
+      }
+
+      // If candidate ordering is not requested, return the result as is.
+      if (!perform_candidate_ordering)
+        return result;
+
+      // Otherwise do the candidate ordering
+
+      const Point_3 average_splat_center = CGAL::ORIGIN + (splat_centers_sum / FT(splats_hit.size()));
+
+      // First determine whether the splat center is on the positive (convex) or negative (concave) side of the splats
+      FT splat_center_dot_product_sum = FT(0.0);
+      for (const Index& splat_idx : splats_hit) {
+        FT sign = CGAL::scalar_product(splat_normal(splat_idx), average_splat_center - splat_position(splat_idx));
+        if (sign > FT(0.0)) {
+          splat_center_dot_product_sum += FT(1.0);
+        } else {
+          splat_center_dot_product_sum -= FT(1.0);
+        }
+      }
+
+      // Convex means that the center is on the negative side of the splats, concave means it is on the positive side.
+      const bool is_convex = splat_center_dot_product_sum < FT(0.0);
+
+      const Vector_3 surface_normal = box_normal(circle_center);
+
+      if (is_convex) {
+        // Sort the hits based on their placement relative to the surface normal (should be < for convex edge)
+        std::sort(result.begin(), result.end(), [&](const std::pair<Point_3, Vector_3>& a, const std::pair<Point_3, Vector_3>& b) {
+          const Vector_3 a_dir = a.first - circle_center;
+          const Vector_3 b_dir = b.first - circle_center;
+          return CGAL::scalar_product(a_dir, surface_normal) < CGAL::scalar_product(b_dir, surface_normal);
+        });
+      } else {
+        // Sort the hits based on their placement relative to the surface normal (should be > for concave edge)
+        std::sort(result.begin(), result.end(), [&](const std::pair<Point_3, Vector_3>& a, const std::pair<Point_3, Vector_3>& b) {
+          const Vector_3 a_dir = a.first - circle_center;
+          const Vector_3 b_dir = b.first - circle_center;
+          return CGAL::scalar_product(a_dir, surface_normal) > CGAL::scalar_product(b_dir, surface_normal);
+        });
       }
 
       return result;
@@ -322,6 +388,67 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
 
   private:
 
+    Vector_3 best_normal_for_cell(Index idx, const std::vector<Vector_3>& sphere_samples) const {
+      const Cell& cell = cells_[idx];
+
+      // Use the distance-associated point list, not cell membership.
+      const auto& point_ids = cell.point_ids_within_distance_d;
+
+      if (point_ids.empty()) {
+        return CGAL::NULL_VECTOR;
+      }
+
+      // Add the mean normal vector as a candidate direction.
+      Vector_3 candidate = CGAL::NULL_VECTOR;
+      for (Index pid : point_ids) {
+        candidate = candidate + splat_normal(pid);
+      }
+      if (candidate != CGAL::NULL_VECTOR) {
+        candidate = candidate / static_cast<double>(point_ids.size());
+        candidate = normalize_vec<Vector_3, FT>(candidate);
+      }
+
+      // Find the sampled direction with the largest minimum dot product.
+      double best_score = -std::numeric_limits<double>::infinity();
+      Vector_3 best_normal = CGAL::NULL_VECTOR;
+
+      for (const Vector_3& candidate : sphere_samples) {
+        double min_dot = compute_min_dot_product(point_ids, candidate);
+
+        if (min_dot > best_score) {
+          best_score = min_dot;
+          best_normal = candidate;
+        }
+      }
+
+      // Check the additional candidate
+      double min_dot = compute_min_dot_product(point_ids, candidate);
+
+      if (min_dot > best_score) {
+        best_score = min_dot;
+        best_normal = candidate;
+      }
+
+      return best_normal;
+    }
+
+    double compute_min_dot_product(const std::vector<Index>& point_ids, const Vector_3& candidate) const {
+      double min_dot = std::numeric_limits<double>::infinity();
+
+      if (candidate == CGAL::NULL_VECTOR) {
+        return min_dot;
+      }
+
+      for (Index pid : point_ids) {
+        const double dot = CGAL::to_double(
+          splat_normal(pid) * candidate);
+
+        min_dot = (std::min)(min_dot, dot);
+      }
+
+      return min_dot;
+    }
+
     /**
      * @brief Filters points within each grid cell based on their normals.
      */
@@ -402,49 +529,22 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
 
       block_normals_.assign(cells_.size(), CGAL::NULL_VECTOR);
 
+      #ifdef CGAL_LINKED_WITH_TBB
+      const size_t n = cells_.size();
+
+      tbb::parallel_for(
+        tbb::blocked_range<size_t>(0, n),
+        [&](const tbb::blocked_range<size_t>& r) {
+          for (size_t idx = r.begin(); idx != r.end(); ++idx) {
+            block_normals_[idx] = best_normal_for_cell(idx, sphere_samples);
+          }
+        }
+      );
+      #else
       for (std::size_t idx = 0; idx < cells_.size(); ++idx) {
-        const Cell& cell = cells_[idx];
-
-        // Use the distance-associated point list, not cell membership.
-        const auto& point_ids = cell.point_ids_within_distance_d;
-
-        if (point_ids.empty()) {
-          continue;
-        }
-
-        // Add the mean normal vector as a candidate direction.
-        Vector_3 candidate = CGAL::NULL_VECTOR;
-        for (Index pid : point_ids) {
-          candidate = candidate + splat_normal(pid);
-        }
-        if (candidate != CGAL::NULL_VECTOR) {
-          candidate = candidate / static_cast<double>(point_ids.size());
-          candidate = normalize_vec<Vector_3, FT>(candidate);
-          sphere_samples.push_back(candidate);
-        }
-
-        // Find the sampled direction with the largest minimum dot product.
-        double best_score = -std::numeric_limits<double>::infinity();
-        Vector_3 best_normal = CGAL::NULL_VECTOR;
-
-        for (const Vector_3& candidate : sphere_samples) {
-          double min_dot = std::numeric_limits<double>::infinity();
-
-          for (Index pid : point_ids) {
-            const double dot = CGAL::to_double(
-              splat_normal(pid) * candidate);
-
-            min_dot = (std::min)(min_dot, dot);
-          }
-
-          if (min_dot > best_score) {
-            best_score = min_dot;
-            best_normal = candidate;
-          }
-        }
-
-        block_normals_[idx] = best_normal;
+        block_normals_[idx] = best_normal_for_cell(idx, sphere_samples);
       }
+      #endif
 
       return block_normals_;
     }
@@ -614,7 +714,7 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
             int nx = ix + dx;
             int ny = iy + dy;
             int nz = iz + dz;
-            if (grid_.valid_coordinates(nx, ny, nz) && grid_.distance_to_box(p, nx, ny, nz) <= grid_.get_box_size()) {
+            if (grid_.valid_coordinates(nx, ny, nz) && grid_.distance_to_box_squared(p, nx, ny, nz) <= grid_.get_box_size() * grid_.get_box_size()) {
               const std::size_t nidx = grid_.flat_index(nx, ny, nz);
               cells_[nidx].add_point_within_distance_d(point_id);
             }

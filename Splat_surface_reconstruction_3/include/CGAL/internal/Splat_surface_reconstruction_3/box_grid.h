@@ -191,14 +191,14 @@ class Box_grid {
     }
 
     /**
-     * @brief Compute the distance from a point to the surface of a cell's bounding box.
+     * @brief Compute the squared distance from a point to the surface of a cell's bounding box.
      * @param p The point to measure the distance from.
      * @param ix The x-coordinate of the cell in the grid.
      * @param iy The y-coordinate of the cell in the grid.
      * @param iz The z-coordinate of the cell in the grid.
-     * @return The distance from the point to the surface of the cell's bounding box.
+     * @return The squared distance from the point to the surface of the cell's bounding box.
      */
-    FT distance_to_box(const Point_3& p, int ix, int iy, int iz) const {
+    FT distance_to_box_squared(const Point_3& p, int ix, int iy, int iz) const {
       const Point_3 center = cell_center(ix, iy, iz);
       const Vector_3 diff = p - center;
       const FT half_box = box_size_ * FT(0.5);
@@ -207,7 +207,7 @@ class Box_grid {
       FT dy = std::max(FT(0), CGAL::abs(diff.y()) - half_box);
       FT dz = std::max(FT(0), CGAL::abs(diff.z()) - half_box);
 
-      return CGAL::sqrt(dx*dx + dy*dy + dz*dz);
+      return dx*dx + dy*dy + dz*dz;
     }
 
     /**
