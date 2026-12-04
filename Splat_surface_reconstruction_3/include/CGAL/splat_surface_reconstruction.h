@@ -46,6 +46,9 @@
 #include <CGAL/internal/Splat_surface_reconstruction_3/mesh_surface_approximation.h>
 #include <CGAL/internal/Splat_surface_reconstruction_3/triangulation.h>
 
+#include <oneapi/tbb/parallel_for.h>
+#include <oneapi/tbb/blocked_range.h>
+#include <oneapi/tbb/spin_rw_mutex.h>
 
 namespace CGAL {
 
@@ -248,6 +251,29 @@ namespace CGAL {
         }
       }
 
+
+      struct Block_coord {
+        int x, y, z;
+
+        bool operator==(const Block_coord& other) const {
+          return x == other.x && y == other.y && z == other.z;
+        }
+      };
+
+      struct Block_coord_hash {
+        std::size_t operator()(const Block_coord& b) const {
+          std::size_t h = std::hash<int>{}(b.x);
+          h ^= std::hash<int>{}(b.y) + 0x9e3779b9 + (h << 6) + (h >> 2);
+          h ^= std::hash<int>{}(b.z) + 0x9e3779b9 + (h << 6) + (h >> 2);
+          return h;
+        }
+      };
+
+      struct Candidate_block {
+        Block_coord coord;
+        std::vector<Candidate> candidates;
+      };
+
       /**
        * @brief Executes the complete reconstruction pipeline.
        *
@@ -279,93 +305,119 @@ namespace CGAL {
 
         CGAL_assertion(CGAL::is_valid_halfedge_graph(mesh_, true));
 
+        const FT block_size = FT(4) * grid_.get_box_size();
+        constexpr int num_colors_per_axis = 2;
+        constexpr int num_colors = 8;
+        const Point_3 block_origin(0, 0, 0);
+
+        auto get_block_coord = [&](const Point_3& p) -> Block_coord {
+          return {
+            static_cast<int>(std::floor(CGAL::to_double((p.x() - block_origin.x()) / block_size))),
+            static_cast<int>(std::floor(CGAL::to_double((p.y() - block_origin.x()) / block_size))),
+            static_cast<int>(std::floor(CGAL::to_double((p.z() - block_origin.x()) / block_size)))
+          };
+        };
+
+        auto get_block_color = [](const Block_coord& b) {
+          return (b.x & 1) + 2 * (b.y & 1) + 4 * (b.z & 1);
+        };
+
+        using Block_map =
+          std::unordered_map<Block_coord, std::vector<Candidate>, Block_coord_hash>;
+
+        Block_map blocks;
+
+        std::vector<Candidate> dummy_new_candidates;
+
         while (!candidate_queues_empty()) {
-          iterationIndex++;
-          Candidate cand(Point_3(0,0,0), CGAL::NULL_VECTOR, vertex_descriptor(), vertex_descriptor()); // Dummy initialization
-          if (!pop_candidate_from_queue(cand)) {
-            break;
+          while (!candidate_queues_except_lowest_priority_empty()) {
+            iterationIndex++;
+            Candidate cand(Point_3(0,0,0), CGAL::NULL_VECTOR, vertex_descriptor(), vertex_descriptor()); // Dummy initialization
+            if (!pop_candidate_from_queue(cand)) {
+              break;
+            }
+
+            bool success = process_vertex_candidate(cand, false, dummy_new_candidates);
+            if (!success) {
+              rejected_near++; // or rejected_proj depending on the reason for failure
+            }
+            else {
+              accepted++;
+            }
           }
 
-          if (has_vertex_near(cand.position)) {
-            rejected_near++;
-            continue;
+          // Now we only have candidates in the lowest priority queue left to process
+          Block_map blocks;
+
+          Candidate cand(Point_3(0,0,0), CGAL::NULL_VECTOR,
+                        vertex_descriptor(), vertex_descriptor());
+
+          while (true) {
+            if (!pop_candidate_from_queue(cand)) {
+              break;
+            }
+            blocks[get_block_coord(cand.position)].push_back(std::move(cand));
           }
 
-          // const bool exists_edge_between_parents = halfedge(cand.first, cand.second, mesh_).second;
-          // if (exists_edge_between_parents) {
-          //   if (halfedge(cand.first, cand.second, mesh_).first.idx() == 155 || halfedge(cand.first, cand.second, mesh_).first.idx() == 154) {
-          //     std::cout << "Halfedge index 155 exists between parents " << cand.first << " and " << cand.second << std::endl;
-          //     std::cout << "With " << num_children(cand.first, cand.second) << " children." << std::endl;
-          //   }
-          //   if (num_children(cand.first, cand.second) >= 2) {
-          //     continue;
-          //   }
-          // }
+          for (int color = 0; color < num_colors; ++color) {
+            std::vector<Block_coord> block_coords_to_process;
+            for (auto& [coord, candidates] : blocks) {
+              if (get_block_color(coord) != color)
+                continue;
+              block_coords_to_process.push_back(coord);
+            }
 
+            std::vector<std::vector<Candidate>> block_new_candidates(
+                block_coords_to_process.size());
 
-          const Point_3 parent_1 = get(points_pm_, cand.first);
-          const Point_3 parent_2 = get(points_pm_, cand.second);
+            #ifdef CGAL_LINKED_WITH_TBB
+            tbb::parallel_for(
+              tbb::blocked_range<std::size_t>(
+                  0, block_coords_to_process.size()),
+              [&](const tbb::blocked_range<std::size_t>& range) {
 
-          if (!projection_check(cand.position, parent_1, surface_approximation_->box_normal(cand.position))
-            || !projection_check(cand.position, parent_2, surface_approximation_->box_normal(cand.position))
-            || !projection_check(cand.position, parent_1, surface_approximation_->box_normal(parent_1))
-            || !projection_check(cand.position, parent_2, surface_approximation_->box_normal(parent_1))
-            || !projection_check(cand.position, parent_1, surface_approximation_->box_normal(parent_2))
-            || !projection_check(cand.position, parent_2, surface_approximation_->box_normal(parent_2))) {
-            rejected_proj++;
-            continue;
+                for (std::size_t i = range.begin(); i != range.end(); ++i) {
+
+                  const Block_coord& coord = block_coords_to_process[i];
+
+                  process_vertex_candidates_in_block(
+                    blocks.at(coord),
+                    block_new_candidates[i]
+                  );
+                }
+              }
+            );
+            #else
+            for (std::size_t i = 0; i < block_coords_to_process.size(); ++i) {
+              const Block_coord& coord = block_coords_to_process[i];
+              process_vertex_candidates_in_block(
+                blocks.at(coord),
+                block_new_candidates[i]
+              );
+            }
+            #endif
+
+            // Merge all generated candidates sequentially.
+            for (auto& candidates : block_new_candidates) {
+              for (Candidate& cand : candidates) {
+                push_candidate_in_queue(cand);
+              }
+            }
           }
-
-          int new_priority = compute_priority(cand);
-          if (new_priority != cand.priority) {
-            cand.priority = new_priority;
-            push_candidate_in_queue(cand);
-            continue;
-          }
-
-          vertex_descriptor nv = mesh_.add_vertex(cand.position);
-          put(points_pm_, nv, cand.position);
-          put(normals_pm_, nv, cand.normal);
-
-          CGAL_assertion(CGAL::is_valid_halfedge_graph(mesh_, false));
-
-
-          accepted++;
-          if (!build_graph(cand.first, cand.second, nv, cand.normal)) {
-            remove_vertex(nv, mesh_);
-            continue;
-          }
-
-          on_child_added(cand.first, cand.second);
-
-          insert_mesh_vertex(nv);
-
-          push_candidates_from_vertex(nv);
-
-          if ((num_vertices(mesh_) < 100 && num_vertices(mesh_) % 10 == 0)
-           || (num_vertices(mesh_) < 1000 && num_vertices(mesh_) % 100 == 0)
-           || (num_vertices(mesh_) % 1000 == 0)) {
-            std::cout << num_vertices(mesh_) << " vertices in mesh." << "\n";
-            //export_halfedge_mesh_json(mesh_, ("progress_" + std::to_string(num_vertices(mesh_)) + ".json").c_str());
-          }
-
-          CGAL_assertion(CGAL::is_valid_halfedge_graph(mesh_, false));
         }
 
         check_edge_lengths();
 
-        //assert_valid_triangle_loops();
-
         CGAL_assertion(CGAL::is_valid_halfedge_graph(mesh_, false));
 
-        export_halfedge_mesh_json(mesh_, "before_face_filling.json");
+        //export_halfedge_mesh_json(mesh_, "before_face_filling.json");
 
         // Write output.
-        if (!CGAL::IO::write_polygon_mesh("before_face_filling.ply", mesh_))
-        {
-          std::cerr << "Error: could not write output mesh!"
-                    << std::endl;
-        }
+        // if (!CGAL::IO::write_polygon_mesh("before_face_filling.ply", mesh_))
+        // {
+        //   std::cerr << "Error: could not write output mesh!"
+        //             << std::endl;
+        // }
 
         bool are_vertices_ordered_correctly = are_all_vertex_connections_ordered_correctly();
         CGAL_assertion(are_vertices_ordered_correctly);
@@ -388,7 +440,7 @@ namespace CGAL {
 
         //assert_final_mesh_manifold();
 
-        export_halfedge_mesh_json(mesh_, "final_mesh.json");
+        //export_halfedge_mesh_json(mesh_, "final_mesh.json");
 
         std::cout << "Final mesh size: " << num_vertices(mesh_) << " vertices, " << num_edges(mesh_) << " edges, " << num_faces(mesh_) << " faces.\n";
         std::cout << "  Accepted: " << accepted << ", Rejected (near): " << rejected_near << ", Rejected (proj): " << rejected_proj << "\n";
@@ -417,6 +469,104 @@ namespace CGAL {
       }
 
     private:
+
+      void process_vertex_candidates_in_block(std::vector<Candidate>& candidates, std::vector<Candidate>& new_candidates) {
+        for (Candidate& cand : candidates) {
+          process_vertex_candidate(cand, true, new_candidates);
+        }
+      }
+
+      bool process_vertex_candidate(Candidate& cand,
+        bool write_new_candidates_to_array,
+        std::vector<Candidate>& new_candidates)
+      {
+        if (has_vertex_near(cand.position)) {
+          return false;
+        }
+
+        Point_3 parent_1;
+        Point_3 parent_2;
+        {
+          #ifdef CGAL_LINKED_WITH_TBB
+          oneapi::tbb::spin_rw_mutex::scoped_lock lock(mesh_mutex_, false);
+          #endif
+          parent_1 = get(points_pm_, cand.first);
+          parent_2 = get(points_pm_, cand.second);
+        }
+
+        // Uses candidates in a cylinder with radius 2d and height 2d around the center between the candidate and the parent points
+        // thus making the maximum reach (sqrt(5) + 1) * d
+        if (!projection_check(cand.position, parent_1, surface_approximation_->box_normal(cand.position))
+          || !projection_check(cand.position, parent_2, surface_approximation_->box_normal(cand.position))
+          || !projection_check(cand.position, parent_1, surface_approximation_->box_normal(parent_1))
+          || !projection_check(cand.position, parent_2, surface_approximation_->box_normal(parent_1))
+          || !projection_check(cand.position, parent_1, surface_approximation_->box_normal(parent_2))
+          || !projection_check(cand.position, parent_2, surface_approximation_->box_normal(parent_2))) {
+          return false;
+        }
+
+        // If we are processing candidates in a block, we guarantee that the priority is the lowest.
+        // If it changed, it must be higher and can therefore still be processed fine
+        if (!write_new_candidates_to_array) {
+          int new_priority;
+          {
+            #ifdef CGAL_LINKED_WITH_TBB
+            oneapi::tbb::spin_rw_mutex::scoped_lock lock(mesh_mutex_, false);
+            #endif
+            new_priority = compute_priority(cand);
+          }
+          if (new_priority != cand.priority) {
+            cand.priority = new_priority;
+            push_candidate_in_queue(cand);
+            return false;
+          }
+        }
+
+
+        vertex_descriptor nv = vertex_descriptor();
+        {
+          #ifdef CGAL_LINKED_WITH_TBB
+          oneapi::tbb::spin_rw_mutex::scoped_lock lock(mesh_mutex_, true);
+          #endif
+          nv = mesh_.add_vertex(cand.position);
+          put(points_pm_, nv, cand.position);
+          put(normals_pm_, nv, cand.normal);
+
+          CGAL_assertion(CGAL::is_valid_halfedge_graph(mesh_, false));
+
+          if (!build_graph(cand.first, cand.second, nv, cand.normal)) {
+            remove_vertex(nv, mesh_);
+            return false;
+          }
+
+          insert_mesh_vertex_unlocked(nv);
+        }
+
+        push_candidates_from_vertex(nv, write_new_candidates_to_array, new_candidates);
+
+        std::size_t mesh_vertex_count;
+        {
+          #ifdef CGAL_LINKED_WITH_TBB
+          oneapi::tbb::spin_rw_mutex::scoped_lock lock(mesh_mutex_, false);
+          #endif
+          mesh_vertex_count = num_vertices(mesh_);
+        }
+        if ((mesh_vertex_count < 100 && mesh_vertex_count % 10 == 0)
+          || (mesh_vertex_count < 1000 && mesh_vertex_count % 100 == 0)
+          || (mesh_vertex_count % 1000 == 0)) {
+          std::cout << mesh_vertex_count << " vertices in mesh." << "\n";
+          //export_halfedge_mesh_json(mesh_, ("progress_" + std::to_string(num_vertices(mesh_)) + ".json").c_str());
+        }
+
+        {
+          #ifdef CGAL_LINKED_WITH_TBB
+          oneapi::tbb::spin_rw_mutex::scoped_lock lock(mesh_mutex_, false);
+          #endif
+          CGAL_assertion(CGAL::is_valid_halfedge_graph(mesh_, false));
+        }
+
+        return true;
+      }
 
       Grid make_grid(const std::vector<Point_3>& points,
                 const FT d)
@@ -597,12 +747,19 @@ namespace CGAL {
        * The vertex is stored in the grid cell containing its position.
       */
       void insert_mesh_vertex(vertex_descriptor vd) {
+        #ifdef CGAL_LINKED_WITH_TBB
+        oneapi::tbb::spin_rw_mutex::scoped_lock lock(mesh_mutex_, true);
+        #endif
+        insert_mesh_vertex_unlocked(vd);
+      }
+
+      void insert_mesh_vertex_unlocked(vertex_descriptor vd) {
         int ix, iy, iz;
 
         const Point_3& p = get(points_pm_, vd);
 
         if (!grid_.to_grid_coordinates(p, ix, iy, iz))
-            return;
+          return;
 
         mesh_vertices_per_cell_[grid_.flat_index(ix, iy, iz)].push_back(vd);
       }
@@ -617,6 +774,9 @@ namespace CGAL {
       */
       template <typename Visitor>
       bool for_each_nearby_mesh_vertex(const Point_3& p, FT radius, Visitor&& visitor) const {
+
+        std::vector<vertex_descriptor> nearby_vertices;
+
         int cx, cy, cz;
 
         if (!grid_.to_grid_coordinates(p, cx, cy, cz))
@@ -625,21 +785,29 @@ namespace CGAL {
         const int r = (std::max)(
           1,
           static_cast<int>(std::ceil(CGAL::to_double(radius) / CGAL::to_double(grid_.get_box_size()))));
+        
+        {
+          #ifdef CGAL_LINKED_WITH_TBB
+          oneapi::tbb::spin_rw_mutex::scoped_lock lock(mesh_mutex_, false);
+          #endif
+          
+          for (int dx = -r; dx <= r; ++dx) {
+            for (int dy = -r; dy <= r; ++dy) {
+              for (int dz = -r; dz <= r; ++dz) {
+                if (!grid_.valid_coordinates(cx + dx, cy + dy, cz + dz))
+                  continue;
 
-        for (int dx = -r; dx <= r; ++dx) {
-          for (int dy = -r; dy <= r; ++dy) {
-            for (int dz = -r; dz <= r; ++dz) {
-              if (!grid_.valid_coordinates(cx + dx, cy + dy, cz + dz))
-                continue;
-
-              const auto& cell = mesh_vertices_per_cell_[grid_.flat_index(cx + dx, cy + dy, cz + dz)];
-
-              for (vertex_descriptor v : cell) {
-                if (!visitor(v))
-                  return false;
+                const auto& cell = mesh_vertices_per_cell_[grid_.flat_index(cx + dx, cy + dy, cz + dz)];
+                nearby_vertices.insert(nearby_vertices.end(), cell.begin(), cell.end());
               }
             }
           }
+        }
+
+
+        for (vertex_descriptor v : nearby_vertices) {
+          if (!visitor(v))
+            return false;
         }
 
         return true;
@@ -657,11 +825,20 @@ namespace CGAL {
         candidate_queues_[cand.priority].push_back(cand);
       }
 
-      void push_candidates_from_parents(vertex_descriptor v_parent_1, vertex_descriptor v_parent_2) {
+      void push_candidates_from_parents(vertex_descriptor v_parent_1,
+        vertex_descriptor v_parent_2,
+        bool write_new_candidates_to_array,
+        std::vector<Candidate>& new_candidates)
+      {
         std::vector<Candidate> candidates = generate_candidates_from_parents(v_parent_1, v_parent_2);
 
-        for (const Candidate& c : candidates) {
-          push_candidate_in_queue(c);
+        if (write_new_candidates_to_array) {
+          new_candidates.insert(new_candidates.end(), candidates.begin(), candidates.end());
+        }
+        else {
+          for (const Candidate& c : candidates) {
+            push_candidate_in_queue(c);
+          }
         }
       }
 
@@ -688,6 +865,15 @@ namespace CGAL {
       bool candidate_queues_empty() const {
         for (const auto& q : candidate_queues_) {
           if (!q.empty())
+            return false;
+        }
+
+        return true;
+      }
+
+      bool candidate_queues_except_lowest_priority_empty() const {
+        for (int p = NUM_PRIORITIES - 1; p > 0; --p) {
+          if (!candidate_queues_[p].empty())
             return false;
         }
 
@@ -755,8 +941,10 @@ namespace CGAL {
         insert_mesh_vertex(v0_);
         insert_mesh_vertex(v1_);
 
-        push_candidates_from_vertex(v0_);
-        push_candidates_from_vertex(v1_);
+        std::vector<Candidate> dummy_candidates;
+
+        push_candidates_from_vertex(v0_, false, dummy_candidates);
+        push_candidates_from_vertex(v1_, false, dummy_candidates);
       }
 
       /**
@@ -767,8 +955,14 @@ namespace CGAL {
        *
        * @param nv Newly inserted mesh vertex.
       */
-      void push_candidates_from_vertex(vertex_descriptor nv) {
-        const Point_3 p = get(points_pm_, nv);
+      void push_candidates_from_vertex(vertex_descriptor nv, bool write_new_candidates_to_array, std::vector<Candidate>& new_candidates) {
+        Point_3 p;
+        {
+          #ifdef CGAL_LINKED_WITH_TBB
+          oneapi::tbb::spin_rw_mutex::scoped_lock lock(mesh_mutex_, false);
+          #endif
+          p = get(points_pm_, nv);
+        }
 
         auto nearby = for_each_nearby_mesh_vertex(p, FT(8.0) * grid_.get_box_size(), 
           [&](vertex_descriptor other_v) {
@@ -777,7 +971,7 @@ namespace CGAL {
               return true;
             }
 
-            push_candidates_from_parents(nv, other_v);
+            push_candidates_from_parents(nv, other_v, write_new_candidates_to_array, new_candidates);
 
             return true;
           }
@@ -1521,41 +1715,6 @@ namespace CGAL {
             // There must be continuity between h2 and g1
             CGAL_assertion(next(h2, mesh_) == g1);
           }
-
-          //   std::cout << "Debugging halfedge mesh: unexpected configuration" << std::endl;
-          //   std::cout << "h1: " << h1 << " h2: " << h2 << " g1: " << g1 << " g2: " << g2 << std::endl;
-          //   std::cout << "existing edge between v0 and v1: " << halfedge(v0, v1, mesh_).first << std::endl;
-          //   std::cout << "existing edge between v1 and v0: " << halfedge(v1, v0, mesh_).first << std::endl;
-          //   std::cout << "v0: " << v0 << std::endl;
-          //   std::cout << "v1: " << v1 << std::endl;
-          //   export_halfedge_mesh_json(
-          //     mesh_,
-          //     "mesh_debug.json"
-          //   );
-          //   CGAL_assertion(false);
-          // }
-
-          // std::cout << "halfedge between v0 and v1 exists." << std::endl;
-
-          // h2 = halfedge(v1, v0, mesh_).first;
-          // g2 = halfedge(v0, v1, mesh_).first;
-          // h1 = opposite(next(h2, mesh_), mesh_);
-          // g1 = prev(h2, mesh_);
-
-          // // g2 should be the edge from v0 to v1
-          // CGAL_assertion(source(g2, mesh_) == v0 && target(g2, mesh_) == v1);
-          // // h2 should be the edge from v1 to v0
-          // CGAL_assertion(source(h2, mesh_) == v1 && target(h2, mesh_) == v0);
-
-          // CGAL_assertion(g2 == halfedge(v0, v1, mesh_).first);
-          // CGAL_assertion(h2 == halfedge(v1, v0, mesh_).first);
-
-          // // g2 should be opposite of h2
-          // CGAL_assertion(g2 == opposite(h2, mesh_));
-          // CGAL_assertion(h2 == opposite(g2, mesh_));
-
-          // // Next of g1 should be h2
-          // CGAL_assertion(next(g1, mesh_) == h2);
         }
 
         // Create the two new undirected edges connecting the new vertex to its parents.
@@ -1711,8 +1870,6 @@ namespace CGAL {
         }
 
         dir_proj_1_2 = CGAL::internal::Splat_surface_reconstruction_3::normalize_vec<Vector_2, FT>(dir_proj_1_2);
-
-        bool is_target = point_2 == points_pm_[vertex_descriptor(0)];
 
         const FT radius = FT(2.0) * grid_.get_box_size();
         const FT height = FT(1.0) * grid_.get_box_size();
@@ -1985,6 +2142,8 @@ namespace CGAL {
                     << std::endl;
         }
 
+        std::vector<Candidate> dummy_candidates;
+
         // insert all feature candidates from pairs of attached feature vertices
         for (const halfedge_descriptor& he : mesh_.halfedges()) {
           const vertex_descriptor& v = source(he, mesh_);
@@ -1995,7 +2154,7 @@ namespace CGAL {
             continue;
           }
 
-          push_candidates_from_parents(u, v);
+          push_candidates_from_parents(u, v, false, dummy_candidates);
         }
 
         if (mesh_.number_of_vertices() == 0) {
@@ -2595,6 +2754,9 @@ namespace CGAL {
       Grid grid_;
       TriangleMesh& mesh_;
       std::unique_ptr<Surface_approximation> surface_approximation_;
+      #ifdef CGAL_LINKED_WITH_TBB
+      mutable oneapi::tbb::spin_rw_mutex mesh_mutex_;
+      #endif
 
       bool use_cgal_triangulation_;
 

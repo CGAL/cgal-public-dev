@@ -13,6 +13,7 @@
 #include "test_circle_intersects_triangle.h"
 #include "test_line_intersects_sphere.h"
 #include "test_triple_plane_intersection.h"
+#include "test_find_most_aligned_normal.h"
 
 inline void run_geometry_utils_tests(TestData& test_data) {
   run_normalize_vec_tests(test_data);
@@ -29,4 +30,5 @@ inline void run_geometry_utils_tests(TestData& test_data) {
   run_circle_intersects_triangle_tests(test_data);
   run_line_intersects_sphere_tests(test_data);
   run_triple_plane_intersection_tests(test_data);
+  run_find_most_aligned_normal_tests(test_data);
 }

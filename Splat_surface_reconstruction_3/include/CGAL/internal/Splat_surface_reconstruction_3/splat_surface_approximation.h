@@ -34,6 +34,7 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
     using FT       = typename Kernel::FT;
     using Point_3  = typename Kernel::Point_3;
     using Point_2  = typename Kernel::Point_2;
+    using Vector_2 = typename Kernel::Vector_2;
     using Vector_3 = typename Kernel::Vector_3;
     using Index    = std::size_t;
     using Base = Surface_approximation<Kernel_>;
@@ -59,7 +60,7 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
         insert(i, points_[i]);
       }
 
-      write_to_obj("splats_before.obj");
+      //write_to_obj("splats_before.obj");
 
       std::cout << "Filtering points by normals..." << std::endl;
       filter_points_by_normals();
@@ -73,7 +74,7 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
       std::cout << "Estimating individual splat sizes..." << std::endl;
       estimate_individual_splat_sizes();
 
-      write_to_obj("splats_individual.obj");
+      //write_to_obj("splats_individual.obj");
 
       std::cout << "Finished setting up splat surface approximation." << std::endl;
     }
@@ -388,67 +389,6 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
 
   private:
 
-    Vector_3 best_normal_for_cell(Index idx, const std::vector<Vector_3>& sphere_samples) const {
-      const Cell& cell = cells_[idx];
-
-      // Use the distance-associated point list, not cell membership.
-      const auto& point_ids = cell.point_ids_within_distance_d;
-
-      if (point_ids.empty()) {
-        return CGAL::NULL_VECTOR;
-      }
-
-      // Add the mean normal vector as a candidate direction.
-      Vector_3 candidate = CGAL::NULL_VECTOR;
-      for (Index pid : point_ids) {
-        candidate = candidate + splat_normal(pid);
-      }
-      if (candidate != CGAL::NULL_VECTOR) {
-        candidate = candidate / static_cast<double>(point_ids.size());
-        candidate = normalize_vec<Vector_3, FT>(candidate);
-      }
-
-      // Find the sampled direction with the largest minimum dot product.
-      double best_score = -std::numeric_limits<double>::infinity();
-      Vector_3 best_normal = CGAL::NULL_VECTOR;
-
-      for (const Vector_3& candidate : sphere_samples) {
-        double min_dot = compute_min_dot_product(point_ids, candidate);
-
-        if (min_dot > best_score) {
-          best_score = min_dot;
-          best_normal = candidate;
-        }
-      }
-
-      // Check the additional candidate
-      double min_dot = compute_min_dot_product(point_ids, candidate);
-
-      if (min_dot > best_score) {
-        best_score = min_dot;
-        best_normal = candidate;
-      }
-
-      return best_normal;
-    }
-
-    double compute_min_dot_product(const std::vector<Index>& point_ids, const Vector_3& candidate) const {
-      double min_dot = std::numeric_limits<double>::infinity();
-
-      if (candidate == CGAL::NULL_VECTOR) {
-        return min_dot;
-      }
-
-      for (Index pid : point_ids) {
-        const double dot = CGAL::to_double(
-          splat_normal(pid) * candidate);
-
-        min_dot = (std::min)(min_dot, dot);
-      }
-
-      return min_dot;
-    }
-
     /**
      * @brief Filters points within each grid cell based on their normals.
      */
@@ -504,7 +444,7 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
     std::vector<Vector_3> compute_block_normals()
     {
       // Number of directions in the finite sampling of S^2.
-      constexpr std::size_t sample_count = 1000;
+      constexpr std::size_t sample_count = 100000;
 
       // Construct a deterministic, approximately uniform sampling of S^2.
       std::vector<Vector_3> sphere_samples;
@@ -527,7 +467,10 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
           z);
       }
 
+      
       block_normals_.assign(cells_.size(), CGAL::NULL_VECTOR);
+
+      std::vector<std::size_t> num_vectors_comparing(40, 0);
 
       #ifdef CGAL_LINKED_WITH_TBB
       const size_t n = cells_.size();
@@ -536,13 +479,22 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
         tbb::blocked_range<size_t>(0, n),
         [&](const tbb::blocked_range<size_t>& r) {
           for (size_t idx = r.begin(); idx != r.end(); ++idx) {
-            block_normals_[idx] = best_normal_for_cell(idx, sphere_samples);
+            std::vector<Vector_3> cell_vectors;
+            for (Index pid : cells_[idx].point_ids_within_distance_d) {
+              cell_vectors.push_back(splat_normal(pid));
+            }
+            block_normals_[idx] = CGAL::internal::Splat_surface_reconstruction_3::find_most_aligned_normal<FT, Vector_2, Vector_3>(cell_vectors, sphere_samples);
           }
         }
       );
       #else
       for (std::size_t idx = 0; idx < cells_.size(); ++idx) {
-        block_normals_[idx] = best_normal_for_cell(idx, sphere_samples);
+        std::vector<Vector_3> cell_vectors;
+        for (Index pid : cells_[idx].point_ids_within_distance_d) {
+          cell_vectors.push_back(splat_normal(pid));
+        }
+        block_normals_[idx] = CGAL::internal::Splat_surface_reconstruction_3::find_most_aligned_normal<FT, Vector_2, Vector_3>(cell_vectors, sphere_samples);
+        num_vectors_comparing[cells_[idx].point_ids_within_distance_d.size()] += 1;
       }
       #endif
 

@@ -71,3 +71,19 @@ Here are the feature segments from the splat meshing:
 
 Fandisk feature segments from meshing at d=0.04, mean neighbour distance = 0.29, with 25 degree feature angle
 Fandisk feature segments from remeshing at d=0.04, with 25 degree feature angle
+
+
+we can try to "cut off" a splat when its used for feature detection
+half cuts should extend to the whole splat
+multiple overlapping splat intersections should be handled carefully
+compare equilateralness of ear cutting vs all cgal implementations (value equialateralness in evaluation)
+look into cgal spatial lock
+
+look into relaxation of seams after the whole process -> no, doesnt follow the idea
+can we maybe do different things for handling seams
+
+for making sure its correct: run on these
+The 20 scanned models are available in this repository (https://drive.google.com/drive/folders/1-zPHmN6CylHdNVPjYXpK9_Cab-uLpqUM) in the ZIP file called "real_objects_GT.zip"
+also look into sopplementary materials page
+check that the metrics match those in the paper
+check on slight offsets in the input data and their effect on the reconstruction

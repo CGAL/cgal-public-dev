@@ -139,8 +139,8 @@ void sample(const char* input_name, const char* output_name, double relative_spa
   if (vertex_count > (std::numeric_limits<std::size_t>::max)() / 10)
     throw std::runtime_error("too many vertices");
 
-  const std::size_t max_samples = (std::max)(std::size_t(100000), vertex_count * 10);
-  const std::size_t max_failures = (std::max)(std::size_t(5000), vertex_count * 5);
+  const std::size_t max_samples = (std::max)(std::size_t(1000000), vertex_count * 10);
+  const std::size_t max_failures = (std::max)(std::size_t(5000), vertex_count * 10);
   std::mt19937_64 random(seed);
   std::discrete_distribution<std::size_t> select_triangle(areas.begin(), areas.end());
   std::uniform_real_distribution<double> uniform(0.0, 1.0);

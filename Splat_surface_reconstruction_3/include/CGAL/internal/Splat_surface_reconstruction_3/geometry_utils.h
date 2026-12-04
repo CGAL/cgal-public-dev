@@ -956,6 +956,370 @@ bool are_vertex_connections_ordered_correctly(vertex_descriptor v, const Triangl
   return true;
 }
 
+
+template <typename Vector_3>
+double compute_min_dot_product(const std::vector<Vector_3>& vectors, const Vector_3& reference) {
+  double min_dot = std::numeric_limits<double>::infinity();
+
+  if (reference == CGAL::NULL_VECTOR) {
+    return min_dot;
+  }
+
+  for (Vector_3 vec : vectors) {
+    const double dot = CGAL::to_double(vec * reference);
+
+    min_dot = (std::min)(min_dot, dot);
+  }
+
+  return min_dot;
+}
+
+template <typename FT, typename Vector_2, typename Vector_3>
+Vector_3 angles_to_vector(const Vector_2& angles) {
+  const FT theta = angles.x();
+  const FT phi = angles.y();
+  const double x = std::sin(phi) * std::cos(theta);
+  const double y = std::sin(phi) * std::sin(theta);
+  const double z = std::cos(phi);
+  return Vector_3(x, y, z);
+}
+
+template <typename FT, typename Vector_2, typename Vector_3>
+Vector_2 vector_to_angles(const Vector_3& vec) {
+  const FT theta = std::atan2(vec.y(), vec.x());
+  const FT phi = std::acos(vec.z() / std::sqrt(vec.x() * vec.x() + vec.y() * vec.y() + vec.z() * vec.z()));
+  return Vector_2(theta, phi);
+}
+
+
+#include <CGAL/number_utils.h>
+
+#include <vector>
+#include <limits>
+#include <cmath>
+#include <algorithm>
+
+struct DVec3 {
+  double x, y, z;
+
+  DVec3 operator+(const DVec3& b) const {
+    return {x + b.x, y + b.y, z + b.z};
+  }
+
+  DVec3 operator-(const DVec3& b) const {
+    return {x - b.x, y - b.y, z - b.z};
+  }
+
+  DVec3 operator*(double s) const {
+    return {x * s, y * s, z * s};
+  }
+
+  double dot(const DVec3& b) const {
+    return x*b.x + y*b.y + z*b.z;
+  }
+
+  double squared_length() const {
+    return dot(*this);
+  }
+
+  double length() const {
+    return std::sqrt(squared_length());
+  }
+
+  DVec3 normalized() const {
+    return *this * (1.0 / length());
+  }
+};
+
+DVec3 cross(const DVec3& a, const DVec3& b) {
+  return {
+    a.y*b.z - a.z*b.y,
+    a.z*b.x - a.x*b.z,
+    a.x*b.y - a.y*b.x
+  };
+}
+
+template <typename Vector_3>
+Vector_3 find_most_aligned_normal(
+    const std::vector<Vector_3>& vectors)
+{
+  if (vectors.empty())
+    return CGAL::NULL_VECTOR;
+
+  const int n = static_cast<int>(vectors.size());
+
+  std::vector<DVec3> v;
+  v.reserve(n);
+
+  for (const auto& vec : vectors) {
+    v.push_back({
+      CGAL::to_double(vec.x()),
+      CGAL::to_double(vec.y()),
+      CGAL::to_double(vec.z())
+    });
+  }
+
+  double best_score = -std::numeric_limits<double>::infinity();
+  DVec3 best_normal{0, 0, 0};
+
+  constexpr double EPS = 1e-12;
+
+  // Evaluate a candidate normal and its opposite.
+  auto evaluate = [&](const DVec3& candidate) {
+    const double len = candidate.length();
+
+    if (len < EPS)
+      return;
+
+    const DVec3 normal = candidate * (1.0 / len);
+
+    double score = std::numeric_limits<double>::infinity();
+
+    for (const auto& vec : v)
+      score = (std::min)(score, vec.dot(normal));
+
+    if (score > best_score) {
+      best_score = score;
+      best_normal = normal;
+    }
+  };
+
+  auto evaluate_both = [&](const DVec3& candidate) {
+    evaluate(candidate);
+    evaluate(candidate * -1.0);
+  };
+
+  // --------------------------------------------------
+  // 1. One active vector.
+  // --------------------------------------------------
+
+  for (const auto& a : v)
+    evaluate_both(a);
+
+  // --------------------------------------------------
+  // 2. Two active vectors.
+  // --------------------------------------------------
+
+  for (int i = 0; i < n; ++i) {
+    for (int j = i + 1; j < n; ++j) {
+      const DVec3& a = v[i];
+      const DVec3& b = v[j];
+
+      const DVec3 d = a - b;
+      const DVec3 c = cross(a, b);
+
+      // Direction in span(a,b), perpendicular to (a-b).
+      const DVec3 candidate = cross(d, c);
+
+      evaluate_both(candidate);
+
+      // Special case: antiparallel vectors.
+      // Every normal perpendicular to a has equal dot
+      // products with a and b (both zero).
+      if (c.length() < EPS && a.dot(b) < 0.0) {
+        // Choose an axis least aligned with a.
+        DVec3 axis;
+
+        const double ax = std::abs(a.x);
+        const double ay = std::abs(a.y);
+        const double az = std::abs(a.z);
+
+        if (ax <= ay && ax <= az)
+          axis = {1, 0, 0};
+        else if (ay <= az)
+          axis = {0, 1, 0};
+        else
+          axis = {0, 0, 1};
+
+        evaluate_both(cross(a, axis));
+      }
+    }
+  }
+
+  // --------------------------------------------------
+  // 3. Three active vectors.
+  // --------------------------------------------------
+
+  for (int i = 0; i < n; ++i) {
+    for (int j = i + 1; j < n; ++j) {
+      for (int k = j + 1; k < n; ++k) {
+        const DVec3& a = v[i];
+        const DVec3& b = v[j];
+        const DVec3& c = v[k];
+
+        // Perpendicular to both differences.
+        const DVec3 candidate =
+          cross(b - a, c - a);
+
+        evaluate_both(candidate);
+      }
+    }
+  }
+
+  if (best_score == -std::numeric_limits<double>::infinity())
+    return CGAL::NULL_VECTOR;
+
+  return Vector_3(
+    best_normal.x,
+    best_normal.y,
+    best_normal.z
+  );
+}
+
+
+template <typename Vector_3>
+double soft_min_gradient(
+    const std::vector<Vector_3>& vectors,
+    const Vector_3& normal,
+    double tau,
+    Vector_3& gradient)
+{
+  std::vector<double> weights;
+  weights.reserve(vectors.size());
+
+  // Calculate dot products.
+  double min_dot = std::numeric_limits<double>::infinity();
+
+  for (const auto& v : vectors)
+    min_dot = (std::min)(min_dot, CGAL::to_double(v * normal));
+
+  // Numerically stable softmax weights.
+  double weight_sum = 0.0;
+
+  for (const auto& v : vectors) {
+    double dot = CGAL::to_double(v * normal);
+
+    double w = std::exp(-(dot - min_dot) / tau);
+
+    weights.push_back(w);
+    weight_sum += w;
+  }
+
+  // Weighted average of input vectors.
+  gradient = CGAL::NULL_VECTOR;
+
+  for (std::size_t i = 0; i < vectors.size(); ++i)
+    gradient = gradient + vectors[i] * (weights[i] / weight_sum);
+
+  // Project onto tangent plane of the sphere.
+  gradient = gradient - normal * (gradient * normal);
+
+  return min_dot - tau * std::log(weight_sum / vectors.size());
+}
+
+
+template <typename FT, typename Vector_2, typename Vector_3>
+Vector_3 find_most_aligned_normal(
+  const std::vector<Vector_3>& vectors,
+  const std::vector<Vector_3>& sphere_samples)
+{
+  if (vectors.empty()) {
+    return CGAL::NULL_VECTOR;
+  }
+  if (vectors.size() == 1) {
+    return vectors.front();
+  }
+
+  // Vector_3 normal = normalize_vec<Vector_3, FT>(vectors.front());
+
+  // double tau = 0.1;
+  // double learning_rate = 0.1;
+
+  // for (int iter = 0; iter < 200; ++iter) {
+  //   Vector_3 gradient;
+
+  //   double score = soft_min_gradient<Vector_3>(
+  //     vectors, normal, tau, gradient);
+
+  //   //std::cout << "Iteration " << iter << ", score: " << score << ", normal: (" << normal.x() << ", " << normal.y() << ", " << normal.z() << "), gradient: (" << gradient.x() << ", " << gradient.y() << ", " << gradient.z() << "), learning rate: " << learning_rate << std::endl;
+
+  //   Vector_3 candidate = normalize_vec<Vector_3, FT>(
+  //     normal + gradient * learning_rate);
+
+  //   normal = candidate;
+  //   tau *= 0.99;
+  //   learning_rate *= 0.99;
+  // }
+
+  // return normal;
+
+  // return find_most_aligned_normal<Vector_3>(vectors);
+
+  // auto compute_gradient = [&](const Vector_2& candidate, const FT theta_delta, const FT phi_delta) {
+  //   const FT theta = candidate.x();
+  //   const FT phi = candidate.y();
+  //   const Vector_3 vec = angles_to_vector<FT, Vector_2, Vector_3>(candidate);
+  //   const double score = compute_min_dot_product<Vector_3>(vectors, vec);
+  //   const double score_theta_plus = compute_min_dot_product<Vector_3>(vectors, angles_to_vector<FT, Vector_2, Vector_3>(Vector_2(theta + theta_delta, phi)));
+  //   const double score_phi_plus = compute_min_dot_product<Vector_3>(vectors, angles_to_vector<FT, Vector_2, Vector_3>(Vector_2(theta, phi + phi_delta)));
+  //   return Vector_2((score_theta_plus - score) / theta_delta, (score_phi_plus - score) / phi_delta);
+  // };
+
+  // constexpr FT theta_delta = 1e-5;
+  // constexpr FT phi_delta = 1e-5;
+
+  // Vector_2 candidate_angles = vector_to_angles<FT, Vector_2, Vector_3>(vectors.front());
+
+  // constexpr FT gradient_epsilon = 1e-12;
+
+  // //FT learning_rate = 2.0;
+
+  // // Perform a simple gradient ascent to refine the candidate angles.
+  // for (int iter = 0; iter < 100; ++iter) {
+  //   Vector_2 gradient = compute_gradient(candidate_angles, theta_delta, phi_delta) * learning_rate;
+  //   std::cout << "Iteration " << iter << ", angles: " << candidate_angles << ", gradient: (" << gradient.x() << ", " << gradient.y() << "), learning rate: " << learning_rate << std::endl;
+
+  //   if (std::abs(gradient.x()) < gradient_epsilon && std::abs(gradient.y()) < gradient_epsilon) {
+  //     std::cout << "Gradient below threshold, stopping at iteration " << iter << std::endl;
+  //     break;
+  //   }
+
+  //   candidate_angles = candidate_angles + gradient;
+
+  //   if (iter > 10)
+  //     learning_rate *= 0.9;
+  // }
+  
+  // // Convert the refined candidate angles to a vector.
+  // Vector_3 best_normal = angles_to_vector<FT, Vector_2, Vector_3>(candidate_angles);
+  // best_normal = normalize_vec<Vector_3, FT>(best_normal);
+
+  // return best_normal;
+  
+  // Add the mean normal vector as a candidate direction.
+  Vector_3 candidate = CGAL::NULL_VECTOR;
+  for (Vector_3 vec : vectors) {
+    candidate = candidate + vec;
+  }
+  if (candidate != CGAL::NULL_VECTOR) {
+    candidate = candidate / static_cast<double>(vectors.size());
+    candidate = normalize_vec<Vector_3, FT>(candidate);
+  }
+
+  // Find the sampled direction with the largest minimum dot product.
+  double best_score = -std::numeric_limits<double>::infinity();
+  Vector_3 best_normal = CGAL::NULL_VECTOR;
+
+  for (const Vector_3& candidate : sphere_samples) {
+    double min_dot = compute_min_dot_product<Vector_3>(vectors, candidate);
+
+    if (min_dot > best_score) {
+      best_score = min_dot;
+      best_normal = candidate;
+    }
+  }
+
+  // Check the additional candidate
+  double min_dot = compute_min_dot_product<Vector_3>(vectors, candidate);
+
+  if (min_dot > best_score) {
+    best_score = min_dot;
+    best_normal = candidate;
+  }
+
+  return best_normal;
+}
+
 } // namespace Splat_surface_reconstruction_3
 } // namespace internal
 } // namespace CGAL

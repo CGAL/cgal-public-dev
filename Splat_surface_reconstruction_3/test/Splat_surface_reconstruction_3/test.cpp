@@ -7,11 +7,11 @@
 int main() {
   TestData test_data;
 
-  run_geometry_utils_tests(test_data);
   run_box_grid_tests(test_data);
   run_mesh_surface_approximation_tests(test_data);
   run_splat_surface_approximation_tests(test_data);
   run_triangulation_tests(test_data);
+  run_geometry_utils_tests(test_data);
 
   std::cout << "\n========== Test Summary ==========\n";
   std::cout << "Passed " << test_data.passed_tests << " out of " << test_data.total_tests << " tests\n";

@@ -31,6 +31,7 @@
 typedef CGAL::Exact_predicates_inexact_constructions_kernel Kernel;
 typedef Kernel::Point_3 Point;
 typedef Kernel::Point_3 Point_3;
+typedef Kernel::Vector_2 Vector_2;
 typedef Kernel::Vector_3 Vector_3;
 typedef std::pair<Point, Vector_3> Pwn;
 typedef CGAL::Surface_mesh<Point> Polyhedron;
@@ -263,6 +264,14 @@ struct Splat_surface_approximation_test_access {
 
   static std::vector<Vector_3> compute_block_normals(TestApproximation& approximation) {
     return approximation.compute_block_normals();
+  }
+
+  static Vector_3 best_normal_for_cell(
+    const TestApproximation& approximation,
+    const std::vector<Vector_3>& cell_vectors,
+    const std::vector<Vector_3>& sphere_samples)
+  {
+    return approximation.best_normal_for_cell(cell_vectors, sphere_samples);
   }
 
   static const std::vector<Index>& point_ids_within_distance_d_of_box(
