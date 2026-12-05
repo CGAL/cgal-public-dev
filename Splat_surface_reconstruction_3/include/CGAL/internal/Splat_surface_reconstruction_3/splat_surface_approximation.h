@@ -13,6 +13,7 @@
 #include <iostream>
 #include <limits>
 #include <vector>
+#include <unordered_map>
 
 #include "box_grid.h"
 #include "geometry_utils.h"
@@ -44,9 +45,11 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
     Splat_surface_approximation(
       const std::vector<Point_3>& points,
       const std::vector<Vector_3>& normals,
-      const Box_grid<Kernel_>& grid
+      const Box_grid<Kernel_>& grid,
+      bool perform_splat_cutting = false
     ) : 
-      grid_(grid)
+      grid_(grid),
+      perform_splat_cutting_(perform_splat_cutting)
     { 
       points_ = points;
       normals_ = normals;
@@ -60,7 +63,7 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
         insert(i, points_[i]);
       }
 
-      //write_to_obj("splats_before.obj");
+      write_to_obj("splats_before.obj");
 
       std::cout << "Filtering points by normals..." << std::endl;
       filter_points_by_normals();
@@ -74,7 +77,7 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
       std::cout << "Estimating individual splat sizes..." << std::endl;
       estimate_individual_splat_sizes();
 
-      //write_to_obj("splats_individual.obj");
+      write_to_obj("splats_individual.obj");
 
       std::cout << "Finished setting up splat surface approximation." << std::endl;
     }
@@ -213,6 +216,9 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
               );
 
               for (const Point_3& hit : hits) {
+                if (!is_point_within_splat_cuts(splat_idx, hit))
+                  continue;
+
                 result.emplace_back(hit, splat_normal(splat_idx));
               }
 
@@ -313,6 +319,10 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
             std::size_t feature_segment_index = feature_segments.size();
 
             feature_segments.emplace_back(Feature_segment{intersection_point_1, intersection_point_2, normal});
+
+            // And cut the splats along the feature segment
+            cut_splat(i, j, intersection_point_1, intersection_point_2);
+            cut_splat(j, i, intersection_point_1, intersection_point_2);
           }
         }
       }
@@ -379,7 +389,7 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
 
         FT radius = splat_sizes_.size() == 0 ? global_spacing : splat_sizes_[i];
 
-        add_splat(mesh, points_[i], normals_[i], radius);
+        add_splat(mesh, i, radius);
       }
 
       CGAL::IO::write_polygon_mesh(filename, mesh);
@@ -444,7 +454,7 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
     std::vector<Vector_3> compute_block_normals()
     {
       // Number of directions in the finite sampling of S^2.
-      constexpr std::size_t sample_count = 100000;
+      constexpr std::size_t sample_count = 1000;
 
       // Construct a deterministic, approximately uniform sampling of S^2.
       std::vector<Vector_3> sphere_samples;
@@ -818,37 +828,61 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
     }
 
     void add_splat(CGAL::Surface_mesh<Point_3>& m,
-                const Point_3& center,
-                const Vector_3& normal,
+                const Index splat_idx,
                 FT radius) const
     {
-        const int num_vertices = 10;
+      const int num_vertices = 10;
 
-        std::vector<Vector_3> tangent_frame_vectors = compute_local_tangent_frame<Point_3, Vector_3, FT>(normal);
+      const Point_3& center = splat_position(splat_idx);
+      const Vector_3& normal = splat_normal(splat_idx);
 
-        using Vertex_index = typename CGAL::Surface_mesh<Point_3>::Vertex_index;
+      std::vector<Vector_3> tangent_frame_vectors = compute_local_tangent_frame<Point_3, Vector_3, FT>(normal);
 
-        // Create the center vertex once.
-        Vertex_index center_vertex = m.add_vertex(center);
+      using Vertex_index = typename CGAL::Surface_mesh<Point_3>::Vertex_index;
 
-        // Create the ring vertices once.
-        std::vector<Vertex_index> ring;
-        ring.reserve(num_vertices);
+      // Create the center vertex once.
+      Vertex_index center_vertex = m.add_vertex(center);
 
-        for (int i = 0; i < num_vertices; ++i) {
-            const double angle = 2.0 * M_PI * double(i) / double(num_vertices);
+      // Create the ring vertices once.
+      std::vector<Vertex_index> ring;
+      ring.reserve(num_vertices);
 
-            Point_3 p = center + radius *
-                (std::cos(angle) * tangent_frame_vectors[0] + std::sin(angle) * tangent_frame_vectors[1]);
+      for (int i = 0; i < num_vertices; ++i) {
+        const double angle = 2.0 * M_PI * double(i) / double(num_vertices);
 
-            ring.push_back(m.add_vertex(p));
+        Point_3 p = center + radius *
+          (std::cos(angle) * tangent_frame_vectors[0] + std::sin(angle) * tangent_frame_vectors[1]);
+
+        Vector_3 center_to_p = p - center;
+
+        // Make sure that the vertex gets pushed back by the cut along the normal direction
+        if (splat_cuts_.find(splat_idx) != splat_cuts_.end() && !splat_cuts_.at(splat_idx).empty()) {
+          FT min_t = FT(1);
+
+          for (const SplatCut& cut : splat_cuts_.at(splat_idx)) {
+            const FT denominator =
+              CGAL::scalar_product(center_to_p, cut.cut_normal);
+
+            // This cut only constrains the vertex if we're moving
+            // towards the excluded half-space.
+            if (denominator > FT(0)) {
+              const FT t = cut.cut_distance / denominator;
+              if (t > 0)
+                min_t = (std::min)(min_t, t);
+            }
+          }
+
+          p = center + min_t * center_to_p;
         }
 
-        // Connect adjacent ring vertices to the shared center.
-        for (int i = 0; i < num_vertices; ++i) {
-            const int next = (i + 1) % num_vertices;
-            m.add_face(center_vertex, ring[i], ring[next]);
-        }
+        ring.push_back(m.add_vertex(p));
+      }
+
+      // Connect adjacent ring vertices to the shared center.
+      for (int i = 0; i < num_vertices; ++i) {
+        const int next = (i + 1) % num_vertices;
+        m.add_face(center_vertex, ring[i], ring[next]);
+      }
     }
 
     void add_triangle(CGAL::Surface_mesh<Point_3>& m, const Point_3& p1, const Point_3& p2, const Point_3& p3) const {
@@ -924,6 +958,96 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
       return splat_sizes_[idx];
     }
 
+    Point_3 get_cut_start_point_from_cut_points(Index splat_idx, const Point_3& cut_point_1, const Point_3& cut_point_2) const {
+      const Vector_3 cut_direction = cut_point_2 - cut_point_1;
+      if (cut_direction == CGAL::NULL_VECTOR) {
+        return FT(0);
+      }
+
+      Vector_3 cut_normal = 
+        CGAL::internal::Splat_surface_reconstruction_3::normalize_vec<Vector_3, FT>(
+          CGAL::cross_product(splat_normal(splat_idx), cut_direction)
+        );
+
+      // The cut normal should point opposite the box normal
+      if (CGAL::scalar_product(cut_normal, box_normal(splat_position(splat_idx))) > FT(0)) {
+        cut_normal = -cut_normal;
+      }
+
+      return find_distance_along_splat(splat_idx, cut_normal, cut_point_1);
+    }
+
+    FT find_distance_along_splat(Index splat_idx, const Vector_3& cut_normal, const Point_3& point) const {
+      const Vector_3 splat_to_point = point - splat_position(splat_idx);
+      return CGAL::scalar_product(splat_to_point, cut_normal);
+    }
+
+    void cut_splat(Index splat_idx, Index splat_2_idx, const Point_3& cut_point_1, const Point_3& cut_point_2) {
+      if (!perform_splat_cutting_) {
+        return;
+      }
+
+      const Vector_3 cut_direction = cut_point_2 - cut_point_1;
+      if (cut_direction == CGAL::NULL_VECTOR) {
+        return;
+      }
+
+      Vector_3 cut_normal = 
+        CGAL::internal::Splat_surface_reconstruction_3::normalize_vec<Vector_3, FT>(
+          CGAL::cross_product(splat_normal(splat_idx), cut_direction)
+        );
+
+      const Vector_3 to_cut_point_1 = cut_point_1 - splat_position(splat_idx);
+
+      const Vector_3 cp1_to_cp2 = cut_point_2 - cut_point_1;
+      const bool cp1_thinks_convex = CGAL::scalar_product(splat_normal(splat_idx), cp1_to_cp2) < FT(0);
+      const bool cp2_thinks_convex = CGAL::scalar_product(splat_normal(splat_2_idx), cp1_to_cp2) > FT(0);
+
+      // The cut normal should point opposite the box normal
+      // if (CGAL::scalar_product(cut_normal, box_normal(splat_position(splat_idx))) > FT(0)) {
+      //   cut_normal = -cut_normal;
+      // }
+
+      // if (!cp1_thinks_convex && !cp2_thinks_convex) {
+      //   cut_normal = -cut_normal;
+      // }
+
+      FT cut_distance = find_distance_along_splat(splat_idx, cut_normal, cut_point_1);
+
+      if (cut_distance < FT(0)) {
+        cut_normal = -cut_normal;
+        cut_distance = -cut_distance;
+      }
+
+      // First check if there is an array for this splat in the splat_cuts_ map
+      if (splat_cuts_.find(splat_idx) == splat_cuts_.end()) {
+        splat_cuts_[splat_idx] = std::vector<SplatCut>();
+      }
+
+      splat_cuts_[splat_idx].push_back({cut_normal, cut_distance});
+    }
+
+    bool is_point_within_splat_cuts(Index splat_idx, const Point_3& point) const {
+      if (!perform_splat_cutting_) {
+        return true;
+      }
+
+      if (splat_cuts_.find(splat_idx) == splat_cuts_.end()) {
+        return true;
+      }
+
+      const FT epsilon = grid_.get_box_size() * 0.1;
+
+      for (const auto& splat_cut : splat_cuts_.at(splat_idx)) {
+        const FT distance_along_cut = find_distance_along_splat(splat_idx, splat_cut.cut_normal, point);
+        if (distance_along_cut > splat_cut.cut_distance + epsilon) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+
     std::vector<Point_3> points_;
     std::vector<Vector_3> normals_;
     std::vector<FT> splat_sizes_;
@@ -931,6 +1055,17 @@ class Splat_surface_approximation : public Surface_approximation<Kernel_> {
     std::vector<Cell> cells_;
     FT max_splat_radius_;
     std::vector<Vector_3> block_normals_;
+
+    // Keep track of which splats have been cut and where
+    struct SplatCut
+    {
+      Vector_3 cut_normal;
+      FT cut_distance;
+    };
+
+    std::unordered_map<Index, std::vector<SplatCut>> splat_cuts_;
+
+    bool perform_splat_cutting_;
 };
 
 } // namespace Splat_surface_reconstruction_3

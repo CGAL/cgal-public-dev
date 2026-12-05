@@ -398,6 +398,7 @@ int main(int argc, char* argv[])
   bool use_cgal_triangulation = false;
   std::string algorithm = "splat";
   bool perform_candidate_ordering = false;
+  bool perform_splat_cutting = false;
 
   using Reconstruction =
     CGAL::Splat_surface_reconstruction_3<
@@ -457,6 +458,9 @@ int main(int argc, char* argv[])
 
     else if (arg == "--perform-candidate-ordering")
       perform_candidate_ordering = affirms(next_value());
+
+    else if (arg == "--perform-splat-cutting")
+      perform_splat_cutting = affirms(next_value());
 
     else if (arg == "--init")
     {
@@ -647,7 +651,8 @@ int main(int argc, char* argv[])
         init_method,
         FT(feature_angle_minimum),
         use_cgal_triangulation,
-        perform_candidate_ordering
+        perform_candidate_ordering,
+        perform_splat_cutting
       );
 
       reconstruction.run();

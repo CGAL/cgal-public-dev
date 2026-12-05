@@ -165,11 +165,12 @@ namespace CGAL {
         Initialization_method init_method = Initialization_method::DEFAULT,
         FT feature_angle_minimum = FT(30.0),
         bool use_cgal_triangulation = false,
-        bool perform_candidate_ordering = false)
+        bool perform_candidate_ordering = false,
+        bool perform_splat_cutting = false)
       : mesh_(output_mesh),
         grid_(make_grid(points, d)),
         points_pm_(get(CGAL::vertex_point, mesh_)),
-        surface_approximation_(std::make_unique<Splat_surface_approximation>(points, normals, grid_)),
+        surface_approximation_(std::make_unique<Splat_surface_approximation>(points, normals, grid_, perform_splat_cutting)),
         use_cgal_triangulation_(use_cgal_triangulation),
         perform_candidate_ordering_(perform_candidate_ordering) {
 
@@ -206,6 +207,9 @@ namespace CGAL {
         else {
           seed_from_grid();
         }
+
+        // Write the splats to an obj
+        ((Splat_surface_approximation*)surface_approximation_.get())->write_to_obj("splats_after_clipping.obj");
       }
 
       /**
